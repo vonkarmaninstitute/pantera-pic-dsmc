@@ -3,7 +3,7 @@
 ############################################################
 
 # GNU Compiler
-CMP  = mpifort -c -cpp -I$(PETSC_DIR)/$(PETSC_ARCH)/include
+CMP  = mpifort -c -cpp -I$(PETSC_DIR)/include -I$(PETSC_DIR)/$(PETSC_ARCH)/include
 LNK  = mpifort -cpp
 OPTF = -O3 -fimplicit-none
 

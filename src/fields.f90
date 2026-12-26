@@ -388,6 +388,18 @@ MODULE fields
                END DO
             END DO
 
+            IF (BOOL_BIASED_BC) THEN
+               DO I = 0, NNODES - 1
+                  IF (CONDUCTOR_PGMAP(I) /= -1) THEN
+                     IPG = CONNECTED_COND_SURFACES(CONDUCTOR_PGMAP(I))%BIAS_CONDUCTOR_PART_ID
+
+                     IF (IPG /= -1) THEN
+                        VMN = CONNECTED_COND_SURFACES(IPG)%MASTER_NODE - 1
+                        CONDUCTOR_NODEMAP(I) = VMN
+                     END IF
+                  END IF
+               END DO
+            END IF
 
             IF (PIC_TYPE == EXPLICITLIMITED) THEN
                CALL COMPUTE_DENSITY_TEMPERATURE(particles)
@@ -425,7 +437,10 @@ MODULE fields
                      IF (.NOT. IS_DIRICHLET(VP)) THEN
                         DO Q = 1, 3
                            VQ = U2D_GRID%CELL_NODES(Q,I) - 1
-                           IF (IS_CONDUCTIVE(VQ)) VQ = CONDUCTOR_NODEMAP(VQ)
+                           IF (IS_CONDUCTIVE(VQ)) THEN
+                              IPG = CONDUCTOR_PGMAP(VQ)
+                              VQ = CONDUCTOR_NODEMAP(VQ)
+                           END IF
 
                            KIJ = AREA*(U2D_GRID%BASIS_COEFFS(1,P,I)*U2D_GRID%BASIS_COEFFS(1,Q,I) &
                                      + U2D_GRID%BASIS_COEFFS(2,P,I)*U2D_GRID%BASIS_COEFFS(2,Q,I)) * EPS_REL
@@ -433,6 +448,10 @@ MODULE fields
                            IF (PIC_TYPE == EXPLICITLIMITED) KIJ = KIJ * (1. + DXLDRATIO(I))
                            IF (AXI) KIJ = KIJ * (Y1+Y2+Y3)/3.
                            CALL MatSetValue(Amat,VP,VQ,KIJ,ADD_VALUES,ierr)
+                           IF (IS_CONDUCTIVE(VQ)) THEN
+                              CONNECTED_COND_SURFACES(IPG)%BIAS_RHS = CONNECTED_COND_SURFACES(IPG)%BIAS_RHS &
+                              - KIJ*CONNECTED_COND_SURFACES(IPG)%BIAS_VOLTAGE
+                           END IF
                         END DO
                      END IF
                   END IF
@@ -7075,11 +7094,13 @@ MODULE fields
       !CALL VecDestroy(vals,ierr)
       !CALL VecDestroy(cols,ierr)
 
-      IF ((tID .GT. DUMP_PART_BOUND_START) .AND. (tID .NE. RESTART_TIMESTEP)) THEN
-         IF (MOD(tID-DUMP_PART_BOUND_START, DUMP_PART_BOUND_EVERY) .EQ. 0) THEN
-            CALL DUMP_BOUNDARY_PARTICLES_FILE(tID)
-            IF (ALLOCATED(part_dump)) DEALLOCATE(part_dump)
-            NP_DUMP_PROC = 0
+      IF (DUMP_PART_BOUND_START .GE. 0) THEN
+         IF ((tID .GT. DUMP_PART_BOUND_START) .AND. (tID .NE. RESTART_TIMESTEP)) THEN
+            IF (MOD(tID-DUMP_PART_BOUND_START, DUMP_PART_BOUND_EVERY) .EQ. 0) THEN
+               CALL DUMP_BOUNDARY_PARTICLES_FILE(tID)
+               IF (ALLOCATED(part_dump)) DEALLOCATE(part_dump)
+               NP_DUMP_PROC = 0
+            END IF
          END IF
       END IF
 

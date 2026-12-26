@@ -35,7 +35,7 @@ MODULE postprocess
 
       IMPLICIT NONE
 
-      INTEGER                            :: JP, JC, JS, INDEX
+      INTEGER                            :: JP, JC, JS, INDEX, I
 
       REAL(KIND=8) :: DBLE_AVG_CUMULATED, NUMPART, SAMPLEDOF
       REAL(KIND=8) :: CX, CY, CZ, C2, MASS, VOL, CFNUM, SPWT
@@ -67,6 +67,7 @@ MODULE postprocess
       REAL(KIND=8), DIMENSION(:,:), ALLOCATABLE :: TIMESTEP_MOMENTS
 
       REAL(KIND=8), DIMENSION(:), ALLOCATABLE :: TIMESTEP_PHI
+      REAL(KIND=8), DIMENSION(:), ALLOCATABLE :: TIMESTEP_QRHO
 
       INTEGER :: LENGTH
 
@@ -95,6 +96,8 @@ MODULE postprocess
 
       ALLOCATE(INTENSIVE_AVERAGE_ONE(LENGTH))
       ALLOCATE(INTENSIVE_AVERAGE_TWO(LENGTH))
+
+      ALLOCATE(TIMESTEP_QRHO(NNODES))
 
       TIMESTEP_NP = 0
 
@@ -298,6 +301,14 @@ MODULE postprocess
          END DO
       END DO
 
+      IF (PIC_TYPE .NE. NONE) THEN
+         DO I = 0, NNODES-1
+            TIMESTEP_QRHO(I+1) = RHS(I)
+            IF (IS_CONDUCTIVE(I)) THEN
+               TIMESTEP_QRHO(I+1) = RHS(CONDUCTOR_NODEMAP(I))
+            END IF
+         END DO
+      END IF
 
 
       ! Collect data from all the processes
@@ -314,13 +325,10 @@ MODULE postprocess
          CALL MPI_REDUCE(MPI_IN_PLACE,  INTENSIVE_AVERAGE_ONE,  NCELLS*N_SPECIES, MPI_LOGICAL, MPI_LOR, 0, MPI_COMM_WORLD, ierr)
          CALL MPI_REDUCE(MPI_IN_PLACE,  INTENSIVE_AVERAGE_TWO,  NCELLS*N_SPECIES, MPI_LOGICAL, MPI_LOR, 0, MPI_COMM_WORLD, ierr)
          IF (BOOL_DUMP_MOMENTS) THEN
-         CALL MPI_REDUCE(MPI_IN_PLACE,TIMESTEP_MOMENTS,NCELLS*N_SPECIES*33,MPI_DOUBLE_PRECISION,MPI_SUM,0,MPI_COMM_WORLD,ierr)
+            CALL MPI_REDUCE(MPI_IN_PLACE,TIMESTEP_MOMENTS,NCELLS*N_SPECIES*33,MPI_DOUBLE_PRECISION,MPI_SUM,0,MPI_COMM_WORLD,ierr)
          END IF
-         !TALLY = 0
-         !DO INDEX = 1, NCELLS*N_SPECIES
-         !  TALLY = TALLY + TIMESTEP_NP(INDEX)
-         !END DO
-         !WRITE(*,*) 'Total in postprocess', TALLY
+         CALL MPI_REDUCE(MPI_IN_PLACE,TIMESTEP_QRHO,NNODES,MPI_DOUBLE_PRECISION,MPI_SUM,0,MPI_COMM_WORLD,ierr)
+
       ELSE
          CALL MPI_REDUCE(TIMESTEP_NP,  TIMESTEP_NP,  NCELLS*N_SPECIES, MPI_INTEGER,          MPI_SUM, 0, MPI_COMM_WORLD, ierr)
          CALL MPI_REDUCE(TIMESTEP_VX,   TIMESTEP_VX,   NCELLS*N_SPECIES, MPI_DOUBLE_PRECISION, MPI_SUM, 0, MPI_COMM_WORLD, ierr)
@@ -336,6 +344,7 @@ MODULE postprocess
          IF (BOOL_DUMP_MOMENTS) THEN
          CALL MPI_REDUCE(TIMESTEP_MOMENTS,TIMESTEP_MOMENTS,NCELLS*N_SPECIES*33,MPI_DOUBLE_PRECISION,MPI_SUM,0,MPI_COMM_WORLD,ierr)
          END IF
+         CALL MPI_REDUCE(TIMESTEP_QRHO,TIMESTEP_QRHO,NNODES,MPI_DOUBLE_PRECISION,MPI_SUM,0,MPI_COMM_WORLD,ierr)
       END IF
 
       IF (PIC_TYPE .NE. NONE) TIMESTEP_PHI = PHI_FIELD
@@ -344,7 +353,10 @@ MODULE postprocess
       DBLE_AVG_CUMULATED = DBLE(AVG_CUMULATED)
       AVG_NP =   (AVG_NP*DBLE_AVG_CUMULATED + DBLE(TIMESTEP_NP))/(AVG_CUMULATED + 1.)
       
-      IF (PIC_TYPE .NE. NONE) AVG_PHI = (AVG_PHI*DBLE_AVG_CUMULATED + TIMESTEP_PHI)/(AVG_CUMULATED + 1.)
+      IF (PIC_TYPE .NE. NONE) THEN
+         AVG_PHI = (AVG_PHI*DBLE_AVG_CUMULATED + TIMESTEP_PHI)/(AVG_CUMULATED + 1.)
+         AVG_QRHO = (AVG_QRHO*DBLE_AVG_CUMULATED + TIMESTEP_QRHO)/(AVG_CUMULATED + 1.)
+      END IF
 
       AVG_CUMULATED = AVG_CUMULATED + 1
 
@@ -490,8 +502,6 @@ MODULE postprocess
          END DO
 
          ! Write to file.
-
-         !WRITE(file_name,'(A, I0, A)') '/media/pietro/Storage/panteradumps/dsmc_flowfield_', tID, '.vtk'
          WRITE(file_name,'(A, A, I0, A)') TRIM(ADJUSTL(FLOWFIELD_SAVE_PATH)), 'dsmc_flowfield_', tID, '.vtk'
 
          IF (BOOL_BINARY_OUTPUT) THEN
@@ -730,7 +740,7 @@ MODULE postprocess
                   END IF
                
                   WRITE(54321) 'QRHO '//ITOA(1)//' '//ITOA( NNODES )//' double'//ACHAR(10)
-                  WRITE(54321) RHS, ACHAR(10)
+                  WRITE(54321) AVG_QRHO, ACHAR(10)
 
                   WRITE(54321) 'PHI '//ITOA(1)//' '//ITOA( NNODES )//' double'//ACHAR(10)
                   WRITE(54321) AVG_PHI, ACHAR(10)
@@ -1097,6 +1107,8 @@ MODULE postprocess
       IF (PIC_TYPE .NE. NONE) THEN
          ALLOCATE(AVG_PHI(NNODES))
          AVG_PHI = 0
+         ALLOCATE(AVG_QRHO(NNODES))
+         AVG_QRHO = 0
       END IF
 
       
@@ -1128,6 +1140,9 @@ MODULE postprocess
       AVG_CUMULATED = 0
       AVG_CUMULATED_INTENSIVE_ONE = 0
       AVG_CUMULATED_INTENSIVE_TWO = 0
+
+      AVG_PHI = 0
+      AVG_QRHO = 0
 
       IF (BOOL_DUMP_MOMENTS) AVG_MOMENTS = 0
 
@@ -1374,8 +1389,6 @@ MODULE postprocess
       IF (PROC_ID .EQ. 0) THEN
          
          ! Write to file.
-
-         !WRITE(file_name,'(A, I0, A)') '/media/pietro/Storage/panteradumps/dsmc_flowfield_', tID, '.vtk'
          WRITE(file_name,'(A, A, I0, A)') TRIM(ADJUSTL(BOUNDARY_SAVE_PATH)), 'dsmc_boundary_', tID, '.vtk'
 
          IF (BOOL_BINARY_OUTPUT) THEN

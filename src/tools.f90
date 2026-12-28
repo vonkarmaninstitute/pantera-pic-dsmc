@@ -285,41 +285,6 @@ CONTAINS
    END SUBROUTINE INTERNAL_ENERGY
 
 
-
-   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-   ! SUBROUTINE DUMP_PARTICLES_SCREEN -> dumps particle properties on the screen !!!
-   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-
-   SUBROUTINE DUMP_PARTICLES_SCREEN(TIMESTEP)
-
-      ! This subroutine dumps particles at the screen. DUMPS MAY OVERWRITE, SINCE STDOUT IS BUFFERED!!!!
-      ! Doesn't matter if I loop on processes!!!!
-      ! 
-      ! OLD OLD OL A loop is performed on the processes, making sure that
-      ! OLD OLD OL processes don't do it simultaneously, messing up the dump.
-
-      IMPLICIT NONE
-
-      INTEGER, INTENT(IN) :: TIMESTEP
-      INTEGER :: IP, IPROC
-
-      ! Loop on MPI threads
-      DO IPROC = 0,N_MPI_THREADS-1
-
-         IF (PROC_ID == IPROC) THEN 
-            PRINT*, "I am proc: ", PROC_ID
-
-            DO IP = 1, NP_PROC
-               WRITE(*,*) 'DUMP PARTICLES: ', TIMESTEP, particles(IP)%X, particles(IP)%Y, particles(IP)%Z, PROC_ID
-            END DO
-
-         END IF
-
-         CALL MPI_BARRIER(MPI_COMM_WORLD, ierr) ! Sync
-      END DO
-   
-   END SUBROUTINE DUMP_PARTICLES_SCREEN
-
    !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
    ! SUBROUTINE DUMP_PARTICLES_FILE -> dumps particle properties to file !!!!!!!!!!!
    !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -988,27 +953,7 @@ CONTAINS
 
    END SUBROUTINE REASSIGN_PARTICLES_TO_CELLS_1D
 
-
-
-   SUBROUTINE DUPLICATE_PARTICLES
-
-      IMPLICIT NONE
-
-      INTEGER :: IP, NP_PROC_INITIAL
-      TYPE(PARTICLE_DATA_STRUCTURE) :: particleNOW
-
-      NP_PROC_INITIAL = NP_PROC
-      DO IP = 1, NP_PROC
-         CALL INIT_PARTICLE(particles(IP)%X, particles(IP)%Y, particles(IP)%Z, &
-         particles(IP)%VX + 10.d0*rf()-5.d0, &
-         particles(IP)%VY + 10.d0*rf()-5.d0, &
-         particles(IP)%VZ + 10.d0*rf()-5.d0, &
-         particles(IP)%EROT, particles(IP)%EVIB, particles(IP)%S_ID, &
-         particles(IP)%IC, particles(IP)%DTRIM, particleNOW) ! Save in particle
-         CALL ADD_PARTICLE_ARRAY(particleNOW, NP_PROC, particles) ! Add particle to local array
-      END DO
-
-   END SUBROUTINE DUPLICATE_PARTICLES
+   
 
    !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
    ! SUBROUTINE DUMP_TRAJECTORY_FILE -> dumps particle trajectory to file !

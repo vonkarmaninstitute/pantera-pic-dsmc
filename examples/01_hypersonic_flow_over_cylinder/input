@@ -74,10 +74,6 @@ Dump_bound_avgevery:
 Dump_bound_numavgs:
 50
 
-Dump_part_start: ! start dumping particles
-1000000
-Dump_part_every: ! dumping particles every th timestep
-1000000
 
 Perform_checks: !50 .csv files -- saves integral quantitites (moments, etc)
 .FALSE.

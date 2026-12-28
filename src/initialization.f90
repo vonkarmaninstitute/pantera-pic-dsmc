@@ -1218,14 +1218,6 @@ MODULE initialization
          GRID_BC(IPG)%FIELD_BC = PERIODIC_SLAVE_BC
          READ(STRARRAY(3), '(ES14.0)') GRID_BC(IPG)%TRANSLATEVEC(1)
          READ(STRARRAY(3), '(ES14.0)') GRID_BC(IPG)%TRANSLATEVEC(2)
-
-         ! DO J = 1, U2D_GRID%NUM_CELLS
-         !    DO K = 1, 3
-         !       IF (U2D_GRID%CELL_EDGES_PG(K, J) == IPG) THEN
-         !          ! This is the periodic edge. Find its corresponding neighbor.
-         !       END IF
-         !    END DO
-         ! END DO
       ELSE IF (STRARRAY(2) == 'rf_voltage') THEN
          GRID_BC(IPG)%FIELD_BC = RF_VOLTAGE_BC
          READ(STRARRAY(3), '(ES14.0)') GRID_BC(IPG)%WALL_RF_POTENTIAL
@@ -1449,6 +1441,10 @@ MODULE initialization
 
       CALL SPLIT_STR(DEFINITION, ' ', STRARRAY, N_STR)
 
+      IF (N_STR /= 3) THEN
+         CALL ERROR_ABORT('Error in conductive boundary definition.')
+      END IF
+
       IPG1 = -1
       DO IG = 1, N_CONNECTED_COND_SURFACES
          IF (CONNECTED_COND_SURFACES(IG)%CONDUCTIVE_PART_NAME == STRARRAY(1)) THEN
@@ -1475,14 +1471,14 @@ MODULE initialization
          CALL ERROR_ABORT('Error in conductive boundary definition.')
       END IF
 
-      IF (N_STR == 3) THEN
-
-         CONNECTED_COND_SURFACES(IPG1)%BIAS_CONDUCTOR_PART_ID = IPG2
-         READ(STRARRAY(3), '(ES14.0)') CONNECTED_COND_SURFACES(IPG1)%BIAS_VOLTAGE
-         BOOL_BIASED_BC = .TRUE.
-      ELSE
+      IF (IPG1 == IPG2) THEN
+         WRITE(*,*) 'Cannot bias conductive group ', TRIM(STRARRAY(1)), ' to itself.'
          CALL ERROR_ABORT('Error in conductive boundary definition.')
       END IF
+
+      CONNECTED_COND_SURFACES(IPG1)%BIAS_CONDUCTOR_PART_ID = IPG2
+      READ(STRARRAY(3), *) CONNECTED_COND_SURFACES(IPG1)%BIAS_VOLTAGE
+      BOOL_BIASED_BC = .TRUE.
 
 
    END SUBROUTINE DEF_BIASED_CONDUCTIVE_GROUP

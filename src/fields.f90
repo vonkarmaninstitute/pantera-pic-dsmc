@@ -1842,146 +1842,6 @@ MODULE fields
    END SUBROUTINE SOLVE_POISSON_FULLY_IMPLICIT
 
 
-   SUBROUTINE FormJacobianVectorProduct(jac, x, y)
-
-      Mat jac
-      Vec x, y
-
-      IF (PROC_ID == 0) THEN
-         WRITE(*,*) 'FormJacobianVectorProduct Called'
-      END IF
-
-
-
-   END SUBROUTINE FormJacobianVectorProduct
-
-
-   SUBROUTINE FormJacobianVectorProduct_old(jac, x, y)
-
-
-      Mat jac
-      Vec x, y
-      INTEGER :: I
-
-      INTEGER :: V1, V2, V3
-      INTEGER :: P, Q, VP, VQ
-      REAL(KIND=8) :: KPQ, VOLUME, AREA, LENGTH
-
-      IF (PROC_ID == 0) THEN
-         WRITE(*,*) 'FormJacobianVectorProduct Called'
-      END IF
-
-      CALL MatCreate(PETSC_COMM_WORLD,jac,ierr)
-      CALL MatSetSizes(jac,PETSC_DECIDE,PETSC_DECIDE,NNODES,NNODES,ierr)
-      CALL MatSetType(jac, MATMPIAIJ, ierr)
-
-      CALL COMPUTE_MASS_MATRICES(particles)
-
-      CALL MatGetOwnershipRange( jac, Istart, Iend, ierr)
-
-      ! Accumulate Jacobian. All this is in principle not needed since we already have Amat.
-
-      IF (DIMS == 1) THEN
-         DO I = 1, NCELLS
-            LENGTH = U1D_GRID%SEGMENT_LENGTHS(I)
-            
-            ! We need to ADD to a sparse matrix entry.
-            DO P = 1, 2
-               VP = U1D_GRID%CELL_NODES(P,I)
-               IF (VP-1 >= Istart .AND. VP-1 < Iend) THEN
-                  IF (.NOT. IS_DIRICHLET(VP-1)) THEN
-                     DO Q = 1, 2
-                        VQ = U1D_GRID%CELL_NODES(Q,I)
-                        KPQ = LENGTH*(U1D_GRID%BASIS_COEFFS(1,P,I)*U1D_GRID%BASIS_COEFFS(1,Q,I))
-
-                        IF (JACOBIAN_TYPE == 3 .OR. JACOBIAN_TYPE == 4) THEN
-                           KPQ = KPQ * (MASS_MATRIX(I)+1)
-                        END IF
-
-                        CALL MatSetValue(jac,VP-1,VQ-1,-2.*KPQ,ADD_VALUES,ierr)
-                     END DO
-                  END IF
-               END IF
-            END DO
-
-         END DO
-      ELSE IF (DIMS == 2) THEN
-         DO I = 1, NCELLS
-            AREA = U2D_GRID%CELL_AREAS(I)
-            
-            ! We need to ADD to a sparse matrix entry.
-            DO P = 1, 3
-               VP = U2D_GRID%CELL_NODES(P,I)
-               IF (VP-1 >= Istart .AND. VP-1 < Iend) THEN
-                  IF (.NOT. IS_DIRICHLET(VP-1)) THEN
-                     DO Q = 1, 3
-                        VQ = U2D_GRID%CELL_NODES(Q,I)
-                        KPQ = AREA*(U2D_GRID%BASIS_COEFFS(1,P,I)*U2D_GRID%BASIS_COEFFS(1,Q,I) &
-                                  + U2D_GRID%BASIS_COEFFS(2,P,I)*U2D_GRID%BASIS_COEFFS(2,Q,I))
-                        
-                        IF (AXI) THEN
-                           V1 = U2D_GRID%CELL_NODES(1,I)
-                           V2 = U2D_GRID%CELL_NODES(2,I)
-                           V3 = U2D_GRID%CELL_NODES(3,I)  
-                           KPQ = KPQ*(U2D_GRID%NODE_COORDS(2, V1) &
-                                    + U2D_GRID%NODE_COORDS(2, V2) &
-                                    + U2D_GRID%NODE_COORDS(2, V3))/3.
-                        END IF
-
-                        IF (JACOBIAN_TYPE == 3 .OR. JACOBIAN_TYPE == 4) THEN
-                           KPQ = KPQ * (MASS_MATRIX(I)+1)
-                        END IF
-
-                        CALL MatSetValue(jac,VP-1,VQ-1,-2.*KPQ,ADD_VALUES,ierr)
-                     END DO
-                  END IF
-               END IF
-            END DO
-
-         END DO
-      ELSE IF (DIMS == 3) THEN
-         DO I = 1, NCELLS
-            VOLUME = U3D_GRID%CELL_VOLUMES(I)
-            
-            ! We need to ADD to a sparse matrix entry.
-            DO P = 1, 4
-               VP = U3D_GRID%CELL_NODES(P,I)
-               IF (VP-1 >= Istart .AND. VP-1 < Iend) THEN
-                  IF (.NOT. IS_DIRICHLET(VP-1)) THEN
-                     DO Q = 1, 4
-                        VQ = U3D_GRID%CELL_NODES(Q,I)
-                        KPQ = VOLUME*(U3D_GRID%BASIS_COEFFS(1,P,I)*U3D_GRID%BASIS_COEFFS(1,Q,I) &
-                                    + U3D_GRID%BASIS_COEFFS(2,P,I)*U3D_GRID%BASIS_COEFFS(2,Q,I) &
-                                    + U3D_GRID%BASIS_COEFFS(3,P,I)*U3D_GRID%BASIS_COEFFS(3,Q,I))
-
-                        IF (JACOBIAN_TYPE == 3 .OR. JACOBIAN_TYPE == 4) THEN
-                           KPQ = KPQ * (MASS_MATRIX(I)+1)
-                        END IF
-
-                        CALL MatSetValue(jac,VP-1,VQ-1,-2.*KPQ,ADD_VALUES,ierr)
-                     END DO
-                  END IF
-               END IF
-            END DO
-
-         END DO
-      END IF
-
-      CALL MatAssemblyBegin(jac,MAT_FLUSH_ASSEMBLY,ierr)
-      CALL MatAssemblyEnd(jac,MAT_FLUSH_ASSEMBLY,ierr)
-
-      DO I = Istart, Iend-1
-         IF (IS_DIRICHLET(I)) CALL MatSetValue(jac,I,I,-2.d0,INSERT_VALUES,ierr)
-      END DO
-
-      CALL MatAssemblyBegin(jac,MAT_FINAL_ASSEMBLY,ierr)
-      CALL MatAssemblyEnd(jac,MAT_FINAL_ASSEMBLY,ierr)
-
-      CALL MatMult(jac, x, y, ierr)
-
-   END SUBROUTINE FormJacobianVectorProduct_old
-
-
    SUBROUTINE FormFunction(snes,x,f,dummy,ierr_l)
 
       IMPLICIT NONE
@@ -7027,11 +6887,13 @@ MODULE fields
       !CALL VecDestroy(vals,ierr)
       !CALL VecDestroy(cols,ierr)
 
-      IF ((tID .GT. DUMP_PART_BOUND_START) .AND. (tID .NE. RESTART_TIMESTEP)) THEN
-         IF (MOD(tID-DUMP_PART_BOUND_START, DUMP_PART_BOUND_EVERY) .EQ. 0) THEN
-            CALL DUMP_BOUNDARY_PARTICLES_FILE(tID)
-            IF (ALLOCATED(part_dump)) DEALLOCATE(part_dump)
-            NP_DUMP_PROC = 0
+      IF (DUMP_PART_BOUND_START .GE. 0) THEN
+         IF ((tID .GT. DUMP_PART_BOUND_START) .AND. (tID .NE. RESTART_TIMESTEP)) THEN
+            IF (MOD(tID-DUMP_PART_BOUND_START, DUMP_PART_BOUND_EVERY) .EQ. 0) THEN
+               CALL DUMP_BOUNDARY_PARTICLES_FILE(tID)
+               IF (ALLOCATED(part_dump)) DEALLOCATE(part_dump)
+               NP_DUMP_PROC = 0
+            END IF
          END IF
       END IF
 

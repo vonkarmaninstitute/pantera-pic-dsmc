@@ -81,25 +81,29 @@ MODULE timecycle
       END IF
       
       ! ########### Dump particles and flowfield after the initial seeding ##########################################
-      IF ((tID .GE. DUMP_PART_START) .AND. (SAVE_INITIAL_TIMESTEP)) THEN
-         IF (MOD(tID-DUMP_PART_START, DUMP_PART_EVERY) .EQ. 0) CALL DUMP_PARTICLES_FILE(tID)
-      END IF
 
-      IF ((tID .GE. DUMP_GRID_START) .AND. (SAVE_INITIAL_TIMESTEP)) THEN
-         ! If we are in the grid save timestep, average, then dump the cumulated averages
-         IF (MOD(tID-DUMP_GRID_START, DUMP_GRID_AVG_EVERY*DUMP_GRID_N_AVG) .EQ. 0) THEN
-            CALL GRID_AVG
-            CALL GRID_SAVE
-            CALL GRID_RESET
+      IF (SAVE_INITIAL_TIMESTEP) THEN
+         IF ((DUMP_PART_START .GE. 0) .AND. (tID .GE. DUMP_PART_START)) THEN
+            IF (MOD(tID-DUMP_PART_START, DUMP_PART_EVERY) .EQ. 0) CALL DUMP_PARTICLES_FILE(tID)
          END IF
-      END IF
 
-      IF ((tID .GE. DUMP_BOUND_START) .AND. (SAVE_INITIAL_TIMESTEP)) THEN
-         ! If we are in the boundary save timestep, average, then dump the cumulated averages
-         IF (MOD(tID-DUMP_BOUND_START, DUMP_BOUND_AVG_EVERY*DUMP_BOUND_N_AVG) .EQ. 0) THEN
-            CALL BOUNDARY_AVG
-            CALL BOUNDARY_SAVE
-            CALL BOUNDARY_RESET
+
+         IF ((DUMP_GRID_START .GE. 0) .AND. (tID .GE. DUMP_GRID_START)) THEN
+            ! If we are in the grid save timestep, average, then dump the cumulated averages
+            IF (MOD(tID-DUMP_GRID_START, DUMP_GRID_AVG_EVERY*DUMP_GRID_N_AVG) .EQ. 0) THEN
+               CALL GRID_AVG
+               CALL GRID_SAVE
+               CALL GRID_RESET
+            END IF
+         END IF
+
+         IF ((DUMP_BOUND_START .GE. 0) .AND. (tID .GE. DUMP_BOUND_START)) THEN
+            ! If we are in the boundary save timestep, average, then dump the cumulated averages
+            IF (MOD(tID-DUMP_BOUND_START, DUMP_BOUND_AVG_EVERY*DUMP_BOUND_N_AVG) .EQ. 0) THEN
+               CALL BOUNDARY_AVG
+               CALL BOUNDARY_SAVE
+               CALL BOUNDARY_RESET
+            END IF
          END IF
       END IF
 
@@ -113,8 +117,8 @@ MODULE timecycle
       DO WHILE (tID .LE. NT)
 
 
-         CALL MPI_REDUCE(FIELD_POWER, FIELD_POWER_TOT, 1, MPI_DOUBLE_PRECISION, MPI_SUM, 0, MPI_COMM_WORLD, ierr)
-         CALL MPI_BCAST(FIELD_POWER_TOT, 1, MPI_DOUBLE_PRECISION, 0, MPI_COMM_WORLD, ierr)
+         ! CALL MPI_REDUCE(FIELD_POWER, FIELD_POWER_TOT, 1, MPI_DOUBLE_PRECISION, MPI_SUM, 0, MPI_COMM_WORLD, ierr)
+         ! CALL MPI_BCAST(FIELD_POWER_TOT, 1, MPI_DOUBLE_PRECISION, 0, MPI_COMM_WORLD, ierr)
          !FIELD_POWER_AVG(MOD(tID, FIELD_POWER_NUMAVG) + 1) = FIELD_POWER_TOT
          !IF (MOD(tID, FIELD_POWER_NUMAVG) .EQ. 0) THEN
          !   WRITE(*,*) 'Adjusting coil current.'
@@ -302,12 +306,12 @@ MODULE timecycle
 
          CALL TIMER_START(4)
          ! ########### Dump particles ##############################################
-         IF (tID .GE. DUMP_PART_START) THEN
+         IF ((DUMP_PART_START .GE. 0) .AND. (tID .GE. DUMP_PART_START)) THEN
             IF (MOD(tID-DUMP_PART_START, DUMP_PART_EVERY) .EQ. 0) CALL DUMP_PARTICLES_FILE(tID)
          END IF
 
          ! ########### Dump flowfield ##############################################
-         IF (tID .GT. DUMP_GRID_START) THEN
+         IF ((DUMP_GRID_START .GE. 0) .AND. (tID .GT. DUMP_GRID_START)) THEN
             ! If we are in the grid save timestep, average, then dump the cumulated averages
             IF (MOD(tID-DUMP_GRID_START, DUMP_GRID_AVG_EVERY*DUMP_GRID_N_AVG) .EQ. 0) THEN
                CALL GRID_AVG
@@ -320,7 +324,7 @@ MODULE timecycle
          END IF
 
          ! ########### Dump boundary ##############################################
-         IF (tID .GT. DUMP_BOUND_START) THEN
+         IF ((DUMP_BOUND_START .GE. 0) .AND. (tID .GT. DUMP_BOUND_START)) THEN
             ! If we are in the grid save timestep, average, then dump the cumulated averages
             IF (MOD(tID-DUMP_BOUND_START, DUMP_BOUND_AVG_EVERY*DUMP_BOUND_N_AVG) .EQ. 0) THEN
                CALL BOUNDARY_AVG
@@ -547,9 +551,11 @@ MODULE timecycle
                CALL ADD_PARTICLE_ARRAY(particleNOW, NP_PROC, particles)
 
                ! Save emitted particle on boundary going OUT
-               IF ((tID .GE. DUMP_GRID_START) .AND. (tID .NE. RESTART_TIMESTEP)) THEN
-                  IF (MOD(tID-DUMP_BOUND_START, DUMP_BOUND_AVG_EVERY) .EQ. 0) THEN
-                     CALL TALLY_PARTICLE_TO_BOUNDARY(.TRUE., particleNOW, EMIT_TASK%IC, EMIT_TASK%IFACE)
+               IF (DUMP_BOUND_START .GE. 0) THEN
+                  IF ((tID .GE. DUMP_BOUND_START) .AND. (tID .NE. RESTART_TIMESTEP)) THEN
+                     IF (MOD(tID-DUMP_BOUND_START, DUMP_BOUND_AVG_EVERY) .EQ. 0) THEN
+                        CALL TALLY_PARTICLE_TO_BOUNDARY(.TRUE., particleNOW, EMIT_TASK%IC, EMIT_TASK%IFACE)
+                     END IF
                   END IF
                END IF
 
@@ -1132,7 +1138,7 @@ MODULE timecycle
 
       IMPLICIT NONE
 
-      INTEGER      :: IP, IC, i, SOL, OLD_IC
+      INTEGER      :: IP, IC, I, SOL, OLD_IC
       INTEGER      :: BOUNDCOLL, WALLCOLL, GOODSOL, FACE_PG, NEIGHBOR
       REAL(KIND=8) :: DTCOLL, TOTDTCOLL, CANDIDATE_DTCOLL, rfp
       REAL(KIND=8) :: COEFA, COEFB, COEFC, DELTA, SOL1, SOL2, ALPHA, BETA
@@ -1158,7 +1164,6 @@ MODULE timecycle
       REAL(KIND=8) :: CHARGE, K, PSIP, RHO_Q, SPWT
       INTEGER :: VP, VMN
 
-      REAL(KIND=8) :: VXPRE, VYPRE, VZPRE
       REAL(KIND=8) :: XI_PRE, XI_POST, P_REINJECTION
 
       
@@ -1398,8 +1403,8 @@ MODULE timecycle
                         IF (VN .GE. 0. .AND. VN * DTCOLL .GE. DX) THEN
                            DTCOLL = DX/VN
                            BOUNDCOLL = I
-                           TOTDTCOLL = TOTDTCOLL + DTCOLL  
-                           HASCOLLIDED = .TRUE.     
+                           TOTDTCOLL = TOTDTCOLL + DTCOLL
+                           HASCOLLIDED = .TRUE.
                         END IF
                      END DO
                   END IF
@@ -1465,16 +1470,20 @@ MODULE timecycle
 
                      IF (FACE_PG .NE. -1) THEN
 
-                        IF (GRID_BC(FACE_PG)%DUMP_FLUXES .AND. (tID .GE. DUMP_PART_BOUND_START)) THEN
-                           particleNOW = particles(IP)
-                           CALL ADD_PARTICLE_ARRAY(particleNOW, NP_DUMP_PROC, part_dump)
+                        IF (DUMP_PART_BOUND_START .GE. 0) THEN
+                           IF (GRID_BC(FACE_PG)%DUMP_FLUXES .AND. (tID .GE. DUMP_PART_BOUND_START)) THEN
+                              particleNOW = particles(IP)
+                              CALL ADD_PARTICLE_ARRAY(particleNOW, NP_DUMP_PROC, part_dump)
+                           END IF
                         END IF
 
 
                         ! Tally incident particle fluxes to boundary
-                        IF ((tID .GE. DUMP_GRID_START) .AND. (tID .NE. RESTART_TIMESTEP)) THEN
-                           IF (MOD(tID-DUMP_BOUND_START, DUMP_BOUND_AVG_EVERY) .EQ. 0) THEN
-                              CALL TALLY_PARTICLE_TO_BOUNDARY(.FALSE., particles(IP), IC, BOUNDCOLL)
+                        IF (DUMP_BOUND_START .GE. 0) THEN
+                           IF ((tID .GE. DUMP_BOUND_START) .AND. (tID .NE. RESTART_TIMESTEP)) THEN
+                              IF (MOD(tID-DUMP_BOUND_START, DUMP_BOUND_AVG_EVERY) .EQ. 0) THEN
+                                 CALL TALLY_PARTICLE_TO_BOUNDARY(.FALSE., particles(IP), IC, BOUNDCOLL)
+                              END IF
                            END IF
                         END IF
 
@@ -1583,9 +1592,6 @@ MODULE timecycle
                               CALL WALL_REACT(particles, IP, REMOVE_PART(IP))
                            END IF
                            
-                           VXPRE = particles(IP)%VX
-                           VYPRE = particles(IP)%VY
-                           VZPRE = particles(IP)%VZ
 
                            S_ID = particles(IP)%S_ID
                            WALL_TEMP = GRID_BC(FACE_PG)%WALL_TEMP
@@ -1612,20 +1618,12 @@ MODULE timecycle
                            particles(IP)%EROT = EROT
                            particles(IP)%EVIB = EVIB
 
-                           ! IF (rf() < 0.01) THEN
-                           !    WRITE(66341,*) VXPRE, ',', VYPRE, ',', VZPRE, ',', &
-                           !    particles(IP)%VX, ',', particles(IP)%VY, ',', particles(IP)%VZ, ',',&
-                           !    FACE_NORMAL(1), ',', FACE_NORMAL(2), ',', FACE_NORMAL(3)
-                           ! END IF
 
                         ELSE IF (GRID_BC(FACE_PG)%PARTICLE_BC(particles(IP)%S_ID) == CLL) THEN
                            IF (GRID_BC(FACE_PG)%REACT) THEN
                               CALL WALL_REACT(particles, IP, REMOVE_PART(IP))
                            END IF
 
-                           !VXPRE = particles(IP)%VX
-                           !VYPRE = particles(IP)%VY
-                           !VZPRE = particles(IP)%VZ
 
                            VDOTN = particles(IP)%VX*FACE_NORMAL(1) &
                                  + particles(IP)%VY*FACE_NORMAL(2) &
@@ -1685,18 +1683,11 @@ MODULE timecycle
                            particles(IP)%EROT = EROT
                            particles(IP)%EVIB = EVIB
 
-                           !OPEN(66341, FILE='clldump', POSITION='append', STATUS='unknown', ACTION='write')
-                           !WRITE(66341,*) VXPRE, ', ', VYPRE, ', ', VZPRE, ', ', &
-                           !particles(IP)%VX, ', ', particles(IP)%VY, ', ', particles(IP)%VZ
-                           !CLOSE(66341)
                         ELSE IF (GRID_BC(FACE_PG)%PARTICLE_BC(particles(IP)%S_ID) == WB_BC) THEN
                            IF (GRID_BC(FACE_PG)%REACT) THEN
                               CALL WALL_REACT(particles, IP, REMOVE_PART(IP))
                            END IF
 
-                           VXPRE = particles(IP)%VX
-                           VYPRE = particles(IP)%VY
-                           VZPRE = particles(IP)%VZ
 
                            VDOTN = particles(IP)%VX*FACE_NORMAL(1) &
                                  + particles(IP)%VY*FACE_NORMAL(2) &
@@ -1738,11 +1729,6 @@ MODULE timecycle
                            particles(IP)%EROT = EROT
                            particles(IP)%EVIB = EVIB
 
-                           ! IF (rf() < 0.01) THEN
-                           !    WRITE(66341,*) VXPRE, ',', VYPRE, ',', VZPRE, ',', &
-                           !    particles(IP)%VX, ',', particles(IP)%VY, ',', particles(IP)%VZ, ',',&
-                           !    FACE_NORMAL(1), ',', FACE_NORMAL(2), ',', FACE_NORMAL(3)
-                           ! END IF
                            
                         ELSE
                            REMOVE_PART(IP) = .TRUE.
@@ -1752,9 +1738,11 @@ MODULE timecycle
 
                         ! Tally reflected particle fluxes to boundary
                         IF (.NOT. REMOVE_PART(IP)) THEN
-                           IF ((tID .GE. DUMP_GRID_START) .AND. (tID .NE. RESTART_TIMESTEP)) THEN
-                              IF (MOD(tID-DUMP_BOUND_START, DUMP_BOUND_AVG_EVERY) .EQ. 0) THEN
-                                 CALL TALLY_PARTICLE_TO_BOUNDARY(.TRUE., particles(IP), IC, BOUNDCOLL)
+                           IF (DUMP_BOUND_START .GE. 0) THEN
+                              IF ((tID .GE. DUMP_BOUND_START) .AND. (tID .NE. RESTART_TIMESTEP)) THEN
+                                 IF (MOD(tID-DUMP_BOUND_START, DUMP_BOUND_AVG_EVERY) .EQ. 0) THEN
+                                    CALL TALLY_PARTICLE_TO_BOUNDARY(.TRUE., particles(IP), IC, BOUNDCOLL)
+                                 END IF
                               END IF
                            END IF
 
@@ -2291,17 +2279,15 @@ MODULE timecycle
 
       DEALLOCATE(LOCAL_WALL_COLL_COUNT)
 
-
-      IF ((tID .GT. DUMP_PART_BOUND_START) .AND. (tID .NE. RESTART_TIMESTEP)) THEN
-         IF (MOD(tID-DUMP_PART_BOUND_START, DUMP_PART_BOUND_EVERY) .EQ. 0) THEN
-            CALL DUMP_BOUNDARY_PARTICLES_FILE(tID)
-            IF (ALLOCATED(part_dump)) DEALLOCATE(part_dump)
-            NP_DUMP_PROC = 0
+      IF (DUMP_PART_BOUND_START .GE. 0) THEN
+         IF ((tID .GT. DUMP_PART_BOUND_START) .AND. (tID .NE. RESTART_TIMESTEP)) THEN
+            IF (MOD(tID-DUMP_PART_BOUND_START, DUMP_PART_BOUND_EVERY) .EQ. 0) THEN
+               CALL DUMP_BOUNDARY_PARTICLES_FILE(tID)
+               IF (ALLOCATED(part_dump)) DEALLOCATE(part_dump)
+               NP_DUMP_PROC = 0
+            END IF
          END IF
       END IF
-
-
-      !CLOSE(66341)
 
    END SUBROUTINE ADVECT
 

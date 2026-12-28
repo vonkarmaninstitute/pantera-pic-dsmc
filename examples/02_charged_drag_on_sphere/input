@@ -52,8 +52,6 @@ Number_of_timesteps:
 3000
 Stats_every: ! screen output every th timestep
 10
-Save_initial_timestep:
-.TRUE.
 
 RNG_seed:
 15950
@@ -76,10 +74,6 @@ Dump_bound_avgevery: ! average values on boundaries every th time step
 Dump_bound_numavgs:  ! how many averages before saving
 100
 
-Dump_part_start: ! start dumping particles
-1000000
-Dump_part_every: ! dumping particles every th timestep
-1000000
 
 Perform_checks: ! .csv files -- saves integral quantitites (moments, etc)
 .FALSE.

@@ -26,6 +26,7 @@ MODULE fields
    USE screen
    USE tools
    USE grid_and_partition
+   USE collisions
 
    USE petsc
 
@@ -86,7 +87,7 @@ MODULE fields
       REAL(KIND=8) :: X1, X2, X3, Y1, Y2, Y3
       REAL(KIND=8) :: K11, K22, K33, K12, K23, K13, AREA, EDGELENGTH, FACEAREA
       INTEGER :: V1, V2, V3, V4
-      INTEGER :: P, Q, VP, VQ, VMN
+      INTEGER :: P, Q, VP, VQ, VQ_ORIG, VMN
       REAL(KIND=8) :: KIJ, VOLUME, LENGTH, BIAS
       INTEGER :: EDGE_PG
       LOGICAL, DIMENSION(:), ALLOCATABLE :: IS_UNUSED
@@ -117,26 +118,16 @@ MODULE fields
       CONDUCTOR_PGMAP = -1
       IF (.NOT. ALLOCATED(CONDUCTOR_BIASMAP)) ALLOCATE(CONDUCTOR_BIASMAP(0:SIZE-1))
       CONDUCTOR_BIASMAP = 0.d0
-
-      one = 1
+      IF (.NOT. ALLOCATED(BIAS_RHS)) ALLOCATE(BIAS_RHS(0:SIZE-1))
+      BIAS_RHS = 0.d0
+      IF (BOOL_CONDUCTIVE_BC) CONNECTED_COND_SURFACES(:)%MASTER_NODE = -1
 
       CALL MatDestroy(Amat,ierr)
       CALL MatCreate(PETSC_COMM_WORLD,Amat,ierr)
       CALL MatSetSizes( Amat,PETSC_DECIDE, PETSC_DECIDE, SIZE, SIZE, ierr)
       CALL MatSetType( Amat, MATMPIAIJ, ierr)
       !CALL MatSetOption(Amat,MAT_SPD,PETSC_TRUE,ierr)
-      CALL MatMPIAIJSetPreallocation(Amat,100,PETSC_NULL_INTEGER_ARRAY,100,PETSC_NULL_INTEGER_ARRAY, ierr)
       CALL MatSetFromOptions( Amat, ierr)
-      CALL MatSetUp( Amat, ierr)
-      CALL MatGetOwnershipRange( Amat, Istart, Iend, ierr)
-
-      CALL MatSetOption(Amat, MAT_NEW_NONZERO_ALLOCATION_ERR, PETSC_FALSE, ierr)
-
-      CALL VecDestroy(xvec,ierr)
-      CALL MatCreateVecs( Amat, PETSC_NULL_VEC, xvec, ierr)
-      CALL VecSetFromOptions( xvec, ierr)
-      CALL VecDestroy(bvec,ierr)
-      CALL VecDuplicate( xvec, bvec, ierr)
 
 
       ! At this point, populate the matrix
@@ -181,6 +172,8 @@ MODULE fields
                            IF (CONNECTED_COND_SURFACES(GRID_BC(EDGE_PG)%CONDUCTIVE_PART_ID)%MASTER_NODE == -1) THEN
                               CONNECTED_COND_SURFACES(GRID_BC(EDGE_PG)%CONDUCTIVE_PART_ID)%MASTER_NODE = V1
                            END IF
+                           VMN = CONNECTED_COND_SURFACES(GRID_BC(EDGE_PG)%CONDUCTIVE_PART_ID)%MASTER_NODE
+                           BIAS = CONNECTED_COND_SURFACES(GRID_BC(EDGE_PG)%CONDUCTIVE_PART_ID)%BIAS_VOLTAGE
                            CONDUCTOR_NODEMAP(V1-1) = VMN-1
 
                            CONDUCTOR_PGMAP(V1-1) = GRID_BC(EDGE_PG)%CONDUCTIVE_PART_ID
@@ -191,6 +184,8 @@ MODULE fields
                            IF (CONNECTED_COND_SURFACES(GRID_BC(EDGE_PG)%CONDUCTIVE_PART_ID)%MASTER_NODE == -1) THEN
                               CONNECTED_COND_SURFACES(GRID_BC(EDGE_PG)%CONDUCTIVE_PART_ID)%MASTER_NODE = V2
                            END IF
+                           VMN = CONNECTED_COND_SURFACES(GRID_BC(EDGE_PG)%CONDUCTIVE_PART_ID)%MASTER_NODE
+                           BIAS = CONNECTED_COND_SURFACES(GRID_BC(EDGE_PG)%CONDUCTIVE_PART_ID)%BIAS_VOLTAGE
                            CONDUCTOR_NODEMAP(V2-1) = VMN-1
 
                            CONDUCTOR_BIASMAP(V2-1) = BIAS
@@ -201,6 +196,18 @@ MODULE fields
                END DO
             END DO
 
+            IF (BOOL_BIASED_BC) CALL RESOLVE_BIASED_CONDUCTORS
+
+            DO I = 1, NNODES
+               IF (IS_UNUSED(I-1)) THEN
+                  IS_DIRICHLET(I-1) = .TRUE.
+                  DIRICHLET(I-1) = 0.d0
+               END IF
+            END DO
+            DEALLOCATE(IS_UNUSED)
+
+            CALL PREALLOCATE_POISSON(Amat)
+            CALL MatGetOwnershipRange(Amat, Istart, Iend, ierr)
 
             IF (PIC_TYPE == EXPLICITLIMITED) THEN
                CALL COMPUTE_DENSITY_TEMPERATURE(particles)
@@ -233,13 +240,17 @@ MODULE fields
                   IF (VP >= Istart .AND. VP < Iend) THEN 
                      IF (.NOT. IS_DIRICHLET(VP)) THEN
                         DO Q = 1, 2
-                           VQ = U1D_GRID%CELL_NODES(Q,I) - 1
+                           VQ_ORIG = U1D_GRID%CELL_NODES(Q,I) - 1
+                           VQ = VQ_ORIG
                            IF (IS_CONDUCTIVE(VQ)) VQ = CONDUCTOR_NODEMAP(VQ)
                            
                            KIJ = LENGTH * U1D_GRID%BASIS_COEFFS(1,P,I)*U1D_GRID%BASIS_COEFFS(1,Q,I) * EPS_REL
 
                            IF (PIC_TYPE == EXPLICITLIMITED) KIJ = KIJ * (1. + DXLDRATIO(I))
                            CALL MatSetValue(Amat,VP,VQ,KIJ,ADD_VALUES,ierr)
+                           IF (BOOL_BIASED_BC .AND. IS_CONDUCTIVE(VQ_ORIG)) THEN
+                              BIAS_RHS(VP) = BIAS_RHS(VP) - KIJ*CONDUCTOR_BIASMAP(VQ_ORIG)
+                           END IF
                         END DO
                      END IF
                   END IF
@@ -388,6 +399,18 @@ MODULE fields
                END DO
             END DO
 
+            IF (BOOL_BIASED_BC) CALL RESOLVE_BIASED_CONDUCTORS
+
+            DO I = 1, NNODES
+               IF (IS_UNUSED(I-1)) THEN
+                  IS_DIRICHLET(I-1) = .TRUE.
+                  DIRICHLET(I-1) = 0.d0
+               END IF
+            END DO
+            DEALLOCATE(IS_UNUSED)
+
+            CALL PREALLOCATE_POISSON(Amat)
+            CALL MatGetOwnershipRange(Amat, Istart, Iend, ierr)
 
             IF (PIC_TYPE == EXPLICITLIMITED) THEN
                CALL COMPUTE_DENSITY_TEMPERATURE(particles)
@@ -424,7 +447,8 @@ MODULE fields
                   IF (VP >= Istart .AND. VP < Iend) THEN 
                      IF (.NOT. IS_DIRICHLET(VP)) THEN
                         DO Q = 1, 3
-                           VQ = U2D_GRID%CELL_NODES(Q,I) - 1
+                           VQ_ORIG = U2D_GRID%CELL_NODES(Q,I) - 1
+                           VQ = VQ_ORIG
                            IF (IS_CONDUCTIVE(VQ)) VQ = CONDUCTOR_NODEMAP(VQ)
 
                            KIJ = AREA*(U2D_GRID%BASIS_COEFFS(1,P,I)*U2D_GRID%BASIS_COEFFS(1,Q,I) &
@@ -433,6 +457,9 @@ MODULE fields
                            IF (PIC_TYPE == EXPLICITLIMITED) KIJ = KIJ * (1. + DXLDRATIO(I))
                            IF (AXI) KIJ = KIJ * (Y1+Y2+Y3)/3.
                            CALL MatSetValue(Amat,VP,VQ,KIJ,ADD_VALUES,ierr)
+                           IF (BOOL_BIASED_BC .AND. IS_CONDUCTIVE(VQ_ORIG)) THEN
+                              BIAS_RHS(VP) = BIAS_RHS(VP) - KIJ*CONDUCTOR_BIASMAP(VQ_ORIG)
+                           END IF
                         END DO
                      END IF
                   END IF
@@ -497,8 +524,8 @@ MODULE fields
                   IF (EDGE_PG == -1) CYCLE
                   IF (GRID_BC(EDGE_PG)%FIELD_BC == NEUMANN_BC) THEN
 
+                     EDGELENGTH = U2D_GRID%CELL_EDGES_LEN(J,I)
                      IF (J==1) THEN
-                        EDGELENGTH = SQRT((X2-X1)**2 + (Y2-Y1)**2)
                         IF (.NOT. IS_DIRICHLET(V1-1)) THEN
                            NEUMANN(V1-1) = NEUMANN(V1-1) + GRID_BC(EDGE_PG)%WALL_EFIELD * 0.5*EDGELENGTH
                         END IF
@@ -506,7 +533,6 @@ MODULE fields
                            NEUMANN(V2-1) = NEUMANN(V2-1) + GRID_BC(EDGE_PG)%WALL_EFIELD * 0.5*EDGELENGTH
                         END IF
                      ELSE IF (J==2) THEN
-                        EDGELENGTH = SQRT((X3-X2)**2 + (Y3-Y2)**2)
                         IF (.NOT. IS_DIRICHLET(V2-1)) THEN
                            NEUMANN(V2-1) = NEUMANN(V2-1) + GRID_BC(EDGE_PG)%WALL_EFIELD * 0.5*EDGELENGTH
                         END IF
@@ -514,7 +540,6 @@ MODULE fields
                            NEUMANN(V3-1) = NEUMANN(V3-1) + GRID_BC(EDGE_PG)%WALL_EFIELD * 0.5*EDGELENGTH
                         END IF
                      ELSE
-                        EDGELENGTH = SQRT((X1-X3)**2 + (Y1-Y3)**2)
                         IF (.NOT. IS_DIRICHLET(V1-1)) THEN
                            NEUMANN(V1-1) = NEUMANN(V1-1) + GRID_BC(EDGE_PG)%WALL_EFIELD * 0.5*EDGELENGTH
                         END IF
@@ -686,19 +711,18 @@ MODULE fields
                END DO
             END DO
 
-            IF (BOOL_BIASED_BC) THEN
-               DO I = 0, NNODES - 1
-                  IF (CONDUCTOR_PGMAP(I) /= -1) THEN
-                     IPG = CONNECTED_COND_SURFACES(CONDUCTOR_PGMAP(I))%BIAS_CONDUCTOR_PART_ID
+            IF (BOOL_BIASED_BC) CALL RESOLVE_BIASED_CONDUCTORS
 
-                     IF (IPG /= -1) THEN
-                        VMN = CONNECTED_COND_SURFACES(IPG)%MASTER_NODE - 1
-                        CONDUCTOR_NODEMAP(I) = VMN
-                     END IF
-                  END IF
-               END DO
-            END IF
+            DO I = 1, NNODES
+               IF (IS_UNUSED(I-1)) THEN
+                  IS_DIRICHLET(I-1) = .TRUE.
+                  DIRICHLET(I-1) = 0.d0
+               END IF
+            END DO
+            DEALLOCATE(IS_UNUSED)
 
+            CALL PREALLOCATE_POISSON(Amat)
+            CALL MatGetOwnershipRange(Amat, Istart, Iend, ierr)
 
             IF (PIC_TYPE == EXPLICITLIMITED) THEN
                CALL COMPUTE_DENSITY_TEMPERATURE(particles)
@@ -736,11 +760,9 @@ MODULE fields
                   IF (VP >= Istart .AND. VP < Iend) THEN
                      IF (.NOT. IS_DIRICHLET(VP)) THEN
                         DO Q = 1, 4
-                           VQ = U3D_GRID%CELL_NODES(Q,I) - 1
-                           IF (IS_CONDUCTIVE(VQ)) THEN
-                              IPG = CONDUCTOR_PGMAP(VQ)
-                              VQ = CONDUCTOR_NODEMAP(VQ)
-                           END IF
+                           VQ_ORIG = U3D_GRID%CELL_NODES(Q,I) - 1
+                           VQ = VQ_ORIG
+                           IF (IS_CONDUCTIVE(VQ)) VQ = CONDUCTOR_NODEMAP(VQ)
 
                            KIJ = VOLUME*(U3D_GRID%BASIS_COEFFS(1,P,I)*U3D_GRID%BASIS_COEFFS(1,Q,I) &
                                        + U3D_GRID%BASIS_COEFFS(2,P,I)*U3D_GRID%BASIS_COEFFS(2,Q,I) &
@@ -748,9 +770,8 @@ MODULE fields
 
                            IF (PIC_TYPE == EXPLICITLIMITED) KIJ = KIJ * (1. + DXLDRATIO(I))
                            CALL MatSetValue(Amat,VP,VQ,KIJ,ADD_VALUES,ierr)
-                           IF (IS_CONDUCTIVE(VQ)) THEN
-                              CONNECTED_COND_SURFACES(IPG)%BIAS_RHS = CONNECTED_COND_SURFACES(IPG)%BIAS_RHS &
-                              - KIJ*CONNECTED_COND_SURFACES(IPG)%BIAS_VOLTAGE
+                           IF (BOOL_BIASED_BC .AND. IS_CONDUCTIVE(VQ_ORIG)) THEN
+                              BIAS_RHS(VP) = BIAS_RHS(VP) - KIJ*CONDUCTOR_BIASMAP(VQ_ORIG)
                            END IF
                         END DO
                      END IF
@@ -809,16 +830,17 @@ MODULE fields
             END DO
          END IF
 
-         DO I = 1, NNODES
-            IF (IS_UNUSED(I-1)) THEN
-               !CALL MatSetValue(Amat,I-1,I-1,1.d0,ADD_VALUES,ierr)
-               IS_DIRICHLET(I-1) = .TRUE.
-               DIRICHLET(I-1) = 0.d0
-            END IF
-         END DO
-         DEALLOCATE(IS_UNUSED)
-
       ELSE
+         IF (DIMS == 1) THEN
+            CALL MatMPIAIJSetPreallocation(Amat, 3, PETSC_NULL_INTEGER_ARRAY, &
+                                                 2, PETSC_NULL_INTEGER_ARRAY, ierr)
+         ELSE IF (DIMS == 2) THEN
+            CALL MatMPIAIJSetPreallocation(Amat, 5, PETSC_NULL_INTEGER_ARRAY, &
+                                                 4, PETSC_NULL_INTEGER_ARRAY, ierr)
+         END IF
+         CALL MatSetUp(Amat, ierr)
+         CALL MatGetOwnershipRange(Amat, Istart, Iend, ierr)
+
          IF (DIMS == 1) THEN
             DO I = 0, NPX-1
 
@@ -948,11 +970,101 @@ MODULE fields
       CALL MatAssemblyBegin(Amat,MAT_FINAL_ASSEMBLY,ierr)
       CALL MatAssemblyEnd(Amat,MAT_FINAL_ASSEMBLY,ierr)
 
-      !CALL MPI_BARRIER(MPI_COMM_WORLD, ierr)
-      !CALL MatView(Amat,PETSC_VIEWER_STDOUT_WORLD,ierr)
+      CALL VecDestroy(xvec,ierr)
+      CALL MatCreateVecs(Amat, PETSC_NULL_VEC, xvec, ierr)
+      CALL VecSetFromOptions(xvec, ierr)
+      CALL VecDestroy(bvec,ierr)
+      CALL VecDuplicate(xvec, bvec, ierr)
 
+      IF (BOOL_BIASED_BC) THEN
+         CALL MPI_ALLREDUCE(MPI_IN_PLACE, BIAS_RHS, SIZE, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+      END IF
 
    END SUBROUTINE ASSEMBLE_POISSON
+
+
+   SUBROUTINE PREALLOCATE_POISSON(mat)
+
+      IMPLICIT NONE
+
+      Mat, INTENT(INOUT) :: mat
+      Mat :: prealloc
+      PetscInt :: rstart, rend, m_size
+      INTEGER :: I, P, Q, VP, VQ
+
+      m_size = NNODES
+
+      CALL MatCreate(PETSC_COMM_WORLD, prealloc, ierr)
+      CALL MatSetSizes(prealloc, PETSC_DECIDE, PETSC_DECIDE, m_size, m_size, ierr)
+      CALL MatSetType(prealloc, MATPREALLOCATOR, ierr)
+      CALL MatSetUp(prealloc, ierr)
+      CALL MatGetOwnershipRange(prealloc, rstart, rend, ierr)
+
+      IF (DIMS == 1) THEN
+         DO I = 1, NCELLS
+            DO P = 1, 2
+               VP = U1D_GRID%CELL_NODES(P,I) - 1
+               IF (IS_CONDUCTIVE(VP)) VP = CONDUCTOR_NODEMAP(VP)
+               IF (VP >= rstart .AND. VP < rend) THEN
+                  IF (.NOT. IS_DIRICHLET(VP)) THEN
+                     DO Q = 1, 2
+                        VQ = U1D_GRID%CELL_NODES(Q,I) - 1
+                        IF (IS_CONDUCTIVE(VQ)) VQ = CONDUCTOR_NODEMAP(VQ)
+                        CALL MatSetValue(prealloc, VP, VQ, 0.d0, INSERT_VALUES, ierr)
+                     END DO
+                  END IF
+               END IF
+            END DO
+         END DO
+      ELSE IF (DIMS == 2) THEN
+         DO I = 1, NCELLS
+            DO P = 1, 3
+               VP = U2D_GRID%CELL_NODES(P,I) - 1
+               IF (IS_CONDUCTIVE(VP)) VP = CONDUCTOR_NODEMAP(VP)
+               IF (VP >= rstart .AND. VP < rend) THEN
+                  IF (.NOT. IS_DIRICHLET(VP)) THEN
+                     DO Q = 1, 3
+                        VQ = U2D_GRID%CELL_NODES(Q,I) - 1
+                        IF (IS_CONDUCTIVE(VQ)) VQ = CONDUCTOR_NODEMAP(VQ)
+                        CALL MatSetValue(prealloc, VP, VQ, 0.d0, INSERT_VALUES, ierr)
+                     END DO
+                  END IF
+               END IF
+            END DO
+         END DO
+      ELSE IF (DIMS == 3) THEN
+         DO I = 1, NCELLS
+            DO P = 1, 4
+               VP = U3D_GRID%CELL_NODES(P,I) - 1
+               IF (IS_CONDUCTIVE(VP)) VP = CONDUCTOR_NODEMAP(VP)
+               IF (VP >= rstart .AND. VP < rend) THEN
+                  IF (.NOT. IS_DIRICHLET(VP)) THEN
+                     DO Q = 1, 4
+                        VQ = U3D_GRID%CELL_NODES(Q,I) - 1
+                        IF (IS_CONDUCTIVE(VQ)) VQ = CONDUCTOR_NODEMAP(VQ)
+                        CALL MatSetValue(prealloc, VP, VQ, 0.d0, INSERT_VALUES, ierr)
+                     END DO
+                  END IF
+               END IF
+            END DO
+         END DO
+      END IF
+
+      DO I = rstart, rend - 1
+         IF (IS_DIRICHLET(I)) THEN
+            CALL MatSetValue(prealloc, I, I, 0.d0, INSERT_VALUES, ierr)
+         ELSE IF (IS_CONDUCTIVE(I) .AND. CONDUCTOR_NODEMAP(I) /= I) THEN
+            CALL MatSetValue(prealloc, I, I, 0.d0, INSERT_VALUES, ierr)
+         END IF
+      END DO
+
+      CALL MatAssemblyBegin(prealloc, MAT_FINAL_ASSEMBLY, ierr)
+      CALL MatAssemblyEnd(prealloc, MAT_FINAL_ASSEMBLY, ierr)
+
+      CALL MatPreallocatorPreallocate(prealloc, PETSC_TRUE, mat, ierr)
+      CALL MatDestroy(prealloc, ierr)
+
+   END SUBROUTINE PREALLOCATE_POISSON
 
 
 
@@ -4360,51 +4472,6 @@ MODULE fields
 
    END SUBROUTINE APPLY_B_DIPOLE_FIELD
 
-   SUBROUTINE WALL_REACT(part_adv, IP, REMOVE)
-      
-      IMPLICIT NONE
-
-      TYPE(PARTICLE_DATA_STRUCTURE), DIMENSION(:), ALLOCATABLE, INTENT(INOUT) :: part_adv
-      INTEGER, INTENT(IN) :: IP
-      LOGICAL, INTENT(OUT) :: REMOVE
-      INTEGER :: JS, JR, JP
-      REAL(KIND=8) :: PROB_SCALE, VEL_SCALE
-
-      JS = part_adv(IP)%S_ID
-      PROB_SCALE = 1.
-      REMOVE = .FALSE.
-      DO JR = 1, N_WALL_REACTIONS
-         IF (WALL_REACTIONS(JR)%R_SP_ID == JS) THEN
-            IF ( rf() .LE. WALL_REACTIONS(JR)%PROB/PROB_SCALE ) THEN
-               
-               IF (WALL_REACTIONS(JR)%N_PROD == 0) THEN
-                  REMOVE = .TRUE.
-                  part_adv(IP)%DTRIM = 0.
-               ELSE IF (WALL_REACTIONS(JR)%N_PROD == 1) THEN
-                  JP = WALL_REACTIONS(JR)%P1_SP_ID
-                  part_adv(IP)%S_ID = JP
-                  VEL_SCALE = SQRT(SPECIES(JS)%MOLECULAR_MASS/SPECIES(JP)%MOLECULAR_MASS)
-                  part_adv(IP)%VX = part_adv(IP)%VX*VEL_SCALE
-                  part_adv(IP)%VY = part_adv(IP)%VY*VEL_SCALE
-                  part_adv(IP)%VZ = part_adv(IP)%VZ*VEL_SCALE
-
-                  IF (rf() > SPECIES(JS)%SPWT/SPECIES(JP)%SPWT) THEN
-                     REMOVE = .TRUE.
-                     part_adv(IP)%DTRIM = 0.
-                  END IF
-               ELSE
-                  CALL ERROR_ABORT('Number of products in wall reaction not supported.')
-               END IF
-               RETURN
-            ELSE
-               PROB_SCALE = PROB_SCALE - WALL_REACTIONS(JR)%PROB
-            END IF
-
-         END IF
-      END DO
-
-
-   END SUBROUTINE WALL_REACT
 
 
    !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -4414,8 +4481,6 @@ MODULE fields
    SUBROUTINE SETUP_POISSON_FLUID
 
       IMPLICIT NONE
-
-      PetscInt :: d_nnz, o_nnz
 
       ! Create SNES environment
       CALL SNESCreate(PETSC_COMM_WORLD,snes,ierr)
@@ -4429,28 +4494,8 @@ MODULE fields
       ! Function evaluation routine
       CALL SNESSetFunction(snes,rvec,FormFunctionFluid,0,ierr)
 
-      ! Initialize Jacobian Matrix
-      CALL MatCreate(PETSC_COMM_WORLD,Jmat,ierr)
-      CALL MatSetSizes(Jmat,PETSC_DECIDE,PETSC_DECIDE,NNODES,NNODES,ierr)
-      CALL MatSetType(Jmat, MATMPIAIJ, ierr)
-
-      ! Determine the number of non-zero entries per row
-      IF (DIMS == 1) THEN
-         d_nnz = 4
-         o_nnz = 2
-      ELSE IF (DIMS == 2) THEN
-         d_nnz = 10
-         o_nnz = 6
-      ELSE IF (DIMS == 3) THEN
-         d_nnz = 20  
-         o_nnz = 15
-      END IF
-
-      CALL MatMPIAIJSetPreallocation(Jmat,d_nnz,PETSC_NULL_INTEGER_ARRAY,&
-                                    o_nnz,PETSC_NULL_INTEGER_ARRAY,ierr)
-      CALL MatSetOption(Jmat,MAT_NEW_NONZERO_ALLOCATION_ERR,PETSC_FALSE,ierr)
-      CALL MatSetFromOptions(Jmat,ierr)
-      CALL MatSetUp(Jmat,ierr)
+      ! Initialize Jacobian Matrix with the exact pattern and settings of Amat
+      CALL MatDuplicate(Amat, MAT_DO_NOT_COPY_VALUES, Jmat, ierr)
 
       CALL SNESSetJacobian(snes,Jmat,Jmat,FormJacobianFluid,0,ierr)
       CALL SNESSetFromOptions(snes,ierr)
@@ -4524,11 +4569,11 @@ MODULE fields
       PetscScalar, POINTER :: RESIDUAL(:)
       CHARACTER(LEN=512)  :: filename
 
-      INTEGER :: I, IC, IFLUID, P, Q, VP, VQ
+      INTEGER :: I, IC, IFLUID, P, Q, VP, VQ, VQ_ORIG
       INTEGER :: V1, V2, V3, V4, VMN, FACE_PG
       REAL(KIND=8) :: Y1, Y2, Y3
       REAL(KIND=8) :: EPS_REL, KPQ, VALUETOADD, LENGTH, AREA, VOLUME
-      REAL(KIND=8) :: KQ, N0, T0, PHI0, KAPPA
+      REAL(KIND=8) :: KQ, N0, T0, PHI0, KAPPA, PHI_Q
 
       IF (MOD(tID, STATS_EVERY) .EQ. 0) CALL ONLYMASTERPRINT1(PROC_ID, 'FormFunctionFluid Called')
       
@@ -4563,41 +4608,47 @@ MODULE fields
                IF (VP >= Istart .AND. VP < Iend) THEN
                   IF (.NOT. IS_DIRICHLET(VP)) THEN
                      DO Q = 1, 2
-                        VQ = U1D_GRID%CELL_NODES(Q,IC) - 1
-                        IF (IS_CONDUCTIVE(VQ)) VQ = CONDUCTOR_NODEMAP(VQ)
+                        VQ_ORIG = U1D_GRID%CELL_NODES(Q,IC) - 1
+                        IF (IS_CONDUCTIVE(VQ_ORIG)) THEN
+                           VQ = CONDUCTOR_NODEMAP(VQ_ORIG)
+                           PHI_Q = PHI_FIELD_NEW(VQ+1) + CONDUCTOR_BIASMAP(VQ_ORIG)
+                        ELSE
+                           VQ = VQ_ORIG
+                           PHI_Q = PHI_FIELD_NEW(VQ+1)
+                        END IF
                         KPQ = LENGTH*(U1D_GRID%BASIS_COEFFS(1,P,IC)*U1D_GRID%BASIS_COEFFS(1,Q,IC))*EPS_REL
 
-                        IF (IS_CONDUCTIVE(VQ)) PHI_FIELD_NEW(VQ+1) = PHI_FIELD_NEW(VQ+1) + CONDUCTOR_BIASMAP(VQ)
-                        RHS_NEW(VP) = RHS_NEW(VP) + KPQ*PHI_FIELD_NEW(VQ+1)
+                        RHS_NEW(VP) = RHS_NEW(VP) + KPQ*PHI_Q
 
                         !!! FLUID ELECTRONS !!!
-
-                        VALUETOADD = 0
-                        DO IFLUID = 1, N_ELECTRON_FLUIDS
-                           N0 = ELECTRON_FLUIDS(IFLUID)%N0
-                           T0 = ELECTRON_FLUIDS(IFLUID)%T0
-                           PHI0 = ELECTRON_FLUIDS(IFLUID)%PHI0
-                           
-                           IF (INT(ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX) /= 0) THEN
-                              KAPPA = ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX
-
-                              VALUETOADD = VALUETOADD + &
-                              QE*N0/(EPS0*EPS_SCALING**2)*LENGTH &
-                              *(1-QE*(PHI_FIELD_NEW(VQ+1)-PHI0)/(KB*T0*(KAPPA-3./2.)))**(-KAPPA+1./2.)
-
-                           ELSE
-                              VALUETOADD = VALUETOADD + &
-                              QE*N0/(EPS0*EPS_SCALING**2)*LENGTH &
-                              *EXP(QE*(PHI_FIELD_NEW(VQ+1)-PHI0)/(KB*T0))
-                           END IF
-                        END DO
-
-                        IF (P == Q) THEN
-                           VALUETOADD = VALUETOADD/3.
-                        ELSE
-                           VALUETOADD = VALUETOADD/6.
-                        END IF
                         IF (GRID_BC(U1D_GRID%CELL_PG(IC))%VOLUME_BC .NE. SOLID) THEN
+                           
+                           VALUETOADD = 0
+                           DO IFLUID = 1, N_ELECTRON_FLUIDS
+                              N0 = ELECTRON_FLUIDS(IFLUID)%N0
+                              T0 = ELECTRON_FLUIDS(IFLUID)%T0
+                              PHI0 = ELECTRON_FLUIDS(IFLUID)%PHI0
+                              
+                              IF (INT(ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX) /= 0) THEN
+                                 KAPPA = ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX
+
+                                 VALUETOADD = VALUETOADD + &
+                                 QE*N0/(EPS0*EPS_SCALING**2)*LENGTH &
+                                 *(1-QE*(PHI_Q-PHI0)/(KB*T0*(KAPPA-3./2.)))**(-KAPPA+1./2.)
+
+                              ELSE
+                                 VALUETOADD = VALUETOADD + &
+                                 QE*N0/(EPS0*EPS_SCALING**2)*LENGTH &
+                                 *EXP(QE*(PHI_Q-PHI0)/(KB*T0))
+                              END IF
+                           END DO
+
+                           IF (P == Q) THEN
+                              VALUETOADD = VALUETOADD/3.
+                           ELSE
+                              VALUETOADD = VALUETOADD/6.
+                           END IF
+
                            RHS_NEW(VP) = RHS_NEW(VP) + VALUETOADD
                         END IF
                      END DO
@@ -4622,8 +4673,14 @@ MODULE fields
                IF (VP >= Istart .AND. VP < Iend) THEN
                   IF (.NOT. IS_DIRICHLET(VP)) THEN
                      DO Q = 1, 3
-                        VQ = U2D_GRID%CELL_NODES(Q,IC) - 1
-                        IF (IS_CONDUCTIVE(VQ)) VQ = CONDUCTOR_NODEMAP(VQ)
+                        VQ_ORIG = U2D_GRID%CELL_NODES(Q,IC) - 1
+                        IF (IS_CONDUCTIVE(VQ_ORIG)) THEN
+                           VQ = CONDUCTOR_NODEMAP(VQ_ORIG)
+                           PHI_Q = PHI_FIELD_NEW(VQ+1) + CONDUCTOR_BIASMAP(VQ_ORIG)
+                        ELSE
+                           VQ = VQ_ORIG
+                           PHI_Q = PHI_FIELD_NEW(VQ+1)
+                        END IF
                         KPQ = AREA*(U2D_GRID%BASIS_COEFFS(1,P,IC)*U2D_GRID%BASIS_COEFFS(1,Q,IC) &
                                     + U2D_GRID%BASIS_COEFFS(2,P,IC)*U2D_GRID%BASIS_COEFFS(2,Q,IC))*EPS_REL
 
@@ -4638,61 +4695,58 @@ MODULE fields
                            KPQ = KPQ*(Y1+Y2+Y3)/3.
                         END IF
 
-                        IF (IS_CONDUCTIVE(VQ)) PHI_FIELD_NEW(VQ+1) = PHI_FIELD_NEW(VQ+1) + CONDUCTOR_BIASMAP(VQ)
-                        RHS_NEW(VP) = RHS_NEW(VP) + KPQ*PHI_FIELD_NEW(VQ+1)
+                        RHS_NEW(VP) = RHS_NEW(VP) + KPQ*PHI_Q
 
                         !!! FLUID ELECTRONS !!!
-
-                        VALUETOADD = 0
-                        DO IFLUID = 1, N_ELECTRON_FLUIDS
-                           N0 = ELECTRON_FLUIDS(IFLUID)%N0
-                           T0 = ELECTRON_FLUIDS(IFLUID)%T0
-                           PHI0 = ELECTRON_FLUIDS(IFLUID)%PHI0
-                           
-                           IF (INT(ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX) /= 0) THEN
-                              KAPPA = ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX
-
-                              VALUETOADD = VALUETOADD + &
-                              QE*N0/(EPS0*EPS_SCALING**2)*AREA &
-                              *(1-QE*(PHI_FIELD_NEW(VQ+1)-PHI0)/(KB*T0*(KAPPA-3./2.)))**(-KAPPA+1./2.)
-
-                           ELSE
-                              VALUETOADD = VALUETOADD + &
-                              QE*N0/(EPS0*EPS_SCALING**2)*AREA &
-                              *EXP(QE*(PHI_FIELD_NEW(VQ+1)-PHI0)/(KB*T0))
-                           END IF
-                        END DO
-
-                        IF (P == Q) THEN
-                           VALUETOADD = VALUETOADD/6.
-                           IF (AXI) THEN
-                              ! We do cyclic permutation using MOD 
-                              V1 = U2D_GRID%CELL_NODES(1 + MOD(P-1,3),IC) ! Start from P node in cell I
-                              V2 = U2D_GRID%CELL_NODES(1 + MOD(P,3),IC)
-                              V3 = U2D_GRID%CELL_NODES(1 + MOD(P+1,3),IC)
-                              Y1 = U2D_GRID%NODE_COORDS(2, V1)
-                              Y2 = U2D_GRID%NODE_COORDS(2, V2)
-                              Y3 = U2D_GRID%NODE_COORDS(2, V3)
-
-                              VALUETOADD = VALUETOADD*(3*Y1+Y2+Y3)/5.
-                           END IF
-                        ELSE
-                           VALUETOADD = VALUETOADD/12.
-                           IF (AXI) THEN
-                              ! We have to choose first P and Q node, then choose the last one using MOD
-                              V1 = VP + 1
-                              V2 = VQ + 1
-                              V3 = U2D_GRID%CELL_NODES(1 + MOD(Q,3),IC)
-                              IF (V3 == V1 .OR. V3 == V2) V3 = U2D_GRID%CELL_NODES(1 + MOD(Q+1,3),IC)
-                              Y1 = U2D_GRID%NODE_COORDS(2, V1)
-                              Y2 = U2D_GRID%NODE_COORDS(2, V2)
-                              Y3 = U2D_GRID%NODE_COORDS(2, V3)
-
-                              VALUETOADD = VALUETOADD*(2*Y1+2*Y2+Y3)/5.
-                           END IF
-                        END IF
-
                         IF (GRID_BC(U2D_GRID%CELL_PG(IC))%VOLUME_BC .NE. SOLID) THEN
+
+                           VALUETOADD = 0
+                           DO IFLUID = 1, N_ELECTRON_FLUIDS
+                              N0 = ELECTRON_FLUIDS(IFLUID)%N0
+                              T0 = ELECTRON_FLUIDS(IFLUID)%T0
+                              PHI0 = ELECTRON_FLUIDS(IFLUID)%PHI0
+                              
+                              IF (INT(ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX) /= 0) THEN
+                                 KAPPA = ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX
+
+                                 VALUETOADD = VALUETOADD + &
+                                 QE*N0/(EPS0*EPS_SCALING**2)*AREA &
+                                 *(1-QE*(PHI_Q-PHI0)/(KB*T0*(KAPPA-3./2.)))**(-KAPPA+1./2.)
+
+                              ELSE
+                                 VALUETOADD = VALUETOADD + &
+                                 QE*N0/(EPS0*EPS_SCALING**2)*AREA &
+                                 *EXP(QE*(PHI_Q-PHI0)/(KB*T0))
+                              END IF
+                           END DO
+
+                           IF (P == Q) THEN
+                              VALUETOADD = VALUETOADD/6.
+                              IF (AXI) THEN
+                                 ! We do cyclic permutation using MOD 
+                                 V1 = U2D_GRID%CELL_NODES(1 + MOD(P-1,3),IC) ! Start from P node in cell I
+                                 V2 = U2D_GRID%CELL_NODES(1 + MOD(P,3),IC)
+                                 V3 = U2D_GRID%CELL_NODES(1 + MOD(P+1,3),IC)
+                                 Y1 = U2D_GRID%NODE_COORDS(2, V1)
+                                 Y2 = U2D_GRID%NODE_COORDS(2, V2)
+                                 Y3 = U2D_GRID%NODE_COORDS(2, V3)
+
+                                 VALUETOADD = VALUETOADD*(3*Y1+Y2+Y3)/5.
+                              END IF
+                           ELSE
+                              VALUETOADD = VALUETOADD/12.
+                              IF (AXI) THEN
+                                 V1 = U2D_GRID%CELL_NODES(P,IC)
+                                 V2 = U2D_GRID%CELL_NODES(Q,IC)
+                                 V3 = U2D_GRID%CELL_NODES(6 - P - Q,IC)
+                                 Y1 = U2D_GRID%NODE_COORDS(2, V1)
+                                 Y2 = U2D_GRID%NODE_COORDS(2, V2)
+                                 Y3 = U2D_GRID%NODE_COORDS(2, V3)
+
+                                 VALUETOADD = VALUETOADD*(2*Y1+2*Y2+Y3)/5.
+                              END IF
+                           END IF
+
                            RHS_NEW(VP) = RHS_NEW(VP) + VALUETOADD
                         END IF
                      END DO
@@ -4716,44 +4770,49 @@ MODULE fields
                IF (VP >= Istart .AND. VP < Iend) THEN
                   IF (.NOT. IS_DIRICHLET(VP)) THEN
                      DO Q = 1, 4
-                        VQ = U3D_GRID%CELL_NODES(Q,IC) - 1
-                        IF (IS_CONDUCTIVE(VQ)) VQ = CONDUCTOR_NODEMAP(VQ)
+                        VQ_ORIG = U3D_GRID%CELL_NODES(Q,IC) - 1
+                        IF (IS_CONDUCTIVE(VQ_ORIG)) THEN
+                           VQ = CONDUCTOR_NODEMAP(VQ_ORIG)
+                           PHI_Q = PHI_FIELD_NEW(VQ+1) + CONDUCTOR_BIASMAP(VQ_ORIG)
+                        ELSE
+                           VQ = VQ_ORIG
+                           PHI_Q = PHI_FIELD_NEW(VQ+1)
+                        END IF
                         KPQ = VOLUME*(U3D_GRID%BASIS_COEFFS(1,P,IC)*U3D_GRID%BASIS_COEFFS(1,Q,IC) &
                                     + U3D_GRID%BASIS_COEFFS(2,P,IC)*U3D_GRID%BASIS_COEFFS(2,Q,IC) &
                                     + U3D_GRID%BASIS_COEFFS(3,P,IC)*U3D_GRID%BASIS_COEFFS(3,Q,IC))*EPS_REL
 
-                        IF (IS_CONDUCTIVE(VQ)) PHI_FIELD_NEW(VQ+1) = PHI_FIELD_NEW(VQ+1) + CONDUCTOR_BIASMAP(VQ)
-                        RHS_NEW(VP) = RHS_NEW(VP) + KPQ*PHI_FIELD_NEW(VQ+1)
+                        RHS_NEW(VP) = RHS_NEW(VP) + KPQ*PHI_Q
 
                         !!!! FLUID ELECTRONS !!!
-
-                        VALUETOADD = 0
-                        DO IFLUID = 1, N_ELECTRON_FLUIDS
-                           N0 = ELECTRON_FLUIDS(IFLUID)%N0
-                           T0 = ELECTRON_FLUIDS(IFLUID)%T0
-                           PHI0 = ELECTRON_FLUIDS(IFLUID)%PHI0
-                           
-                           IF (INT(ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX) /= 0) THEN
-                              KAPPA = ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX
-
-                              VALUETOADD = VALUETOADD + &
-                              QE*N0/(EPS0*EPS_SCALING**2)*VOLUME &
-                              *(1-QE*(PHI_FIELD_NEW(VQ+1)-PHI0)/(KB*T0*(KAPPA-3./2.)))**(-KAPPA+1./2.)
-
-                           ELSE
-                              VALUETOADD = VALUETOADD + &
-                              QE*N0/(EPS0*EPS_SCALING**2)*VOLUME &
-                              *EXP(QE*(PHI_FIELD_NEW(VQ+1)-PHI0)/(KB*T0))
-                           END IF
-                        END DO
-
-                        IF (P == Q) THEN
-                           VALUETOADD = VALUETOADD/10.
-                        ELSE
-                           VALUETOADD = VALUETOADD/20.
-                        END IF
-
                         IF (GRID_BC(U3D_GRID%CELL_PG(IC))%VOLUME_BC .NE. SOLID) THEN
+
+                           VALUETOADD = 0
+                           DO IFLUID = 1, N_ELECTRON_FLUIDS
+                              N0 = ELECTRON_FLUIDS(IFLUID)%N0
+                              T0 = ELECTRON_FLUIDS(IFLUID)%T0
+                              PHI0 = ELECTRON_FLUIDS(IFLUID)%PHI0
+                              
+                              IF (INT(ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX) /= 0) THEN
+                                 KAPPA = ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX
+
+                                 VALUETOADD = VALUETOADD + &
+                                 QE*N0/(EPS0*EPS_SCALING**2)*VOLUME &
+                                 *(1-QE*(PHI_Q-PHI0)/(KB*T0*(KAPPA-3./2.)))**(-KAPPA+1./2.)
+
+                              ELSE
+                                 VALUETOADD = VALUETOADD + &
+                                 QE*N0/(EPS0*EPS_SCALING**2)*VOLUME &
+                                 *EXP(QE*(PHI_Q-PHI0)/(KB*T0))
+                              END IF
+                           END DO
+
+                           IF (P == Q) THEN
+                              VALUETOADD = VALUETOADD/10.
+                           ELSE
+                              VALUETOADD = VALUETOADD/20.
+                           END IF
+
                            RHS_NEW(VP) = RHS_NEW(VP) + VALUETOADD
                         END IF
                      END DO
@@ -4807,11 +4866,11 @@ MODULE fields
       PetscScalar    mat_value
       INTEGER dummy(*)
 
-      INTEGER :: I, IC, IFLUID, P, Q, VP, VQ
+      INTEGER :: I, IC, IFLUID, P, Q, VP, VQ, VQ_ORIG
       INTEGER :: V1, V2, V3, V4, VMN, FACE_PG
       REAL(KIND=8) :: Y1, Y2, Y3
       REAL(KIND=8) :: EPS_REL, KPQ, VALUETOADD, FACTOR, LENGTH, AREA, VOLUME
-      REAL(KIND=8) :: KQ, N0, T0, PHI0, KAPPA
+      REAL(KIND=8) :: KQ, N0, T0, PHI0, KAPPA, PHI_Q
 
 
       IF (MOD(tID, STATS_EVERY) .EQ. 0) CALL ONLYMASTERPRINT1(PROC_ID, 'FormJacobianFluid Called')
@@ -4852,42 +4911,47 @@ MODULE fields
                IF (VP >= Istart .AND. VP < Iend) THEN
                   IF (.NOT. IS_DIRICHLET(VP)) THEN
                      DO Q = 1, 2
-                        VQ = U1D_GRID%CELL_NODES(Q,IC) - 1
-                        IF (IS_CONDUCTIVE(VQ)) VQ = CONDUCTOR_NODEMAP(VQ)
+                        VQ_ORIG = U1D_GRID%CELL_NODES(Q,IC) - 1
+                        IF (IS_CONDUCTIVE(VQ_ORIG)) THEN
+                           VQ = CONDUCTOR_NODEMAP(VQ_ORIG)
+                           PHI_Q = PHI_FIELD_NEW(VQ+1) + CONDUCTOR_BIASMAP(VQ_ORIG)
+                        ELSE
+                           VQ = VQ_ORIG
+                           PHI_Q = PHI_FIELD_NEW(VQ+1)
+                        END IF
                         KPQ = LENGTH*(U1D_GRID%BASIS_COEFFS(1,P,IC)*U1D_GRID%BASIS_COEFFS(1,Q,IC))*EPS_REL
                         CALL MatSetValue(jac,VP,VQ,KPQ,ADD_VALUES,ierr)
 
                         !!! FLUID ELECTRONS !!!
-                        IF (IS_CONDUCTIVE(VQ)) PHI_FIELD_NEW(VQ+1) = PHI_FIELD_NEW(VQ+1) + CONDUCTOR_BIASMAP(VQ)
-
-                        
-                        VALUETOADD = 0
-                        DO IFLUID = 1, N_ELECTRON_FLUIDS
-
-                           N0 = ELECTRON_FLUIDS(IFLUID)%N0
-                           T0 = ELECTRON_FLUIDS(IFLUID)%T0
-                           PHI0 = ELECTRON_FLUIDS(IFLUID)%PHI0
-                           KQ = QE*QE*N0/(EPS0*EPS_SCALING**2*KB*T0)*LENGTH
-                           
-                           IF (INT(ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX) /= 0) THEN
-                              KAPPA = ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX
-
-                              VALUETOADD = VALUETOADD + &
-                              KQ *(2.*KAPPA-1.)/(2.*KAPPA-3.) &
-                              *(1-QE*(PHI_FIELD_NEW(VQ+1)-PHI0)/(KB*T0*(KAPPA-3./2.)))**(-KAPPA-1./2.)
-
-                           ELSE
-                              VALUETOADD = VALUETOADD + &
-                              KQ * EXP(QE*(PHI_FIELD_NEW(VQ+1)-PHI0)/(KB*T0))
-                           END IF
-                        END DO
-
-                        IF (P == Q) THEN
-                           VALUETOADD = VALUETOADD/3.
-                        ELSE
-                           VALUETOADD = VALUETOADD/6.
-                        END IF
                         IF (GRID_BC(U1D_GRID%CELL_PG(IC))%VOLUME_BC .NE. SOLID) THEN
+                        
+                           VALUETOADD = 0
+                           DO IFLUID = 1, N_ELECTRON_FLUIDS
+
+                              N0 = ELECTRON_FLUIDS(IFLUID)%N0
+                              T0 = ELECTRON_FLUIDS(IFLUID)%T0
+                              PHI0 = ELECTRON_FLUIDS(IFLUID)%PHI0
+                              KQ = QE*QE*N0/(EPS0*EPS_SCALING**2*KB*T0)*LENGTH
+                              
+                              IF (INT(ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX) /= 0) THEN
+                                 KAPPA = ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX
+
+                                 VALUETOADD = VALUETOADD + &
+                                 KQ *(2.*KAPPA-1.)/(2.*KAPPA-3.) &
+                                 *(1-QE*(PHI_Q-PHI0)/(KB*T0*(KAPPA-3./2.)))**(-KAPPA-1./2.)
+
+                              ELSE
+                                 VALUETOADD = VALUETOADD + &
+                                 KQ * EXP(QE*(PHI_Q-PHI0)/(KB*T0))
+                              END IF
+                           END DO
+
+                           IF (P == Q) THEN
+                              VALUETOADD = VALUETOADD/3.
+                           ELSE
+                              VALUETOADD = VALUETOADD/6.
+                           END IF
+                        
                            CALL MatSetValue(jac,VP,VQ,VALUETOADD,ADD_VALUES,ierr)
                         END IF
                      END DO
@@ -4912,8 +4976,14 @@ MODULE fields
                IF (VP >= Istart .AND. VP < Iend) THEN
                   IF (.NOT. IS_DIRICHLET(VP)) THEN
                      DO Q = 1, 3
-                        VQ = U2D_GRID%CELL_NODES(Q,IC) - 1
-                        IF (IS_CONDUCTIVE(VQ)) VQ = CONDUCTOR_NODEMAP(VQ)
+                        VQ_ORIG = U2D_GRID%CELL_NODES(Q,IC) - 1
+                        IF (IS_CONDUCTIVE(VQ_ORIG)) THEN
+                           VQ = CONDUCTOR_NODEMAP(VQ_ORIG)
+                           PHI_Q = PHI_FIELD_NEW(VQ+1) + CONDUCTOR_BIASMAP(VQ_ORIG)
+                        ELSE
+                           VQ = VQ_ORIG
+                           PHI_Q = PHI_FIELD_NEW(VQ+1)
+                        END IF
                         KPQ = AREA*(U2D_GRID%BASIS_COEFFS(1,P,IC)*U2D_GRID%BASIS_COEFFS(1,Q,IC) &
                                     + U2D_GRID%BASIS_COEFFS(2,P,IC)*U2D_GRID%BASIS_COEFFS(2,Q,IC))*EPS_REL
 
@@ -4930,60 +5000,57 @@ MODULE fields
                         CALL MatSetValue(jac,VP,VQ,KPQ,ADD_VALUES,ierr)
 
                         !!! FLUID ELECTRONS !!!
-
-                        IF (IS_CONDUCTIVE(VQ)) PHI_FIELD_NEW(VQ+1) = PHI_FIELD_NEW(VQ+1) + CONDUCTOR_BIASMAP(VQ)
-
-                        VALUETOADD = 0
-                        DO IFLUID = 1, N_ELECTRON_FLUIDS
-                           
-                           N0 = ELECTRON_FLUIDS(IFLUID)%N0
-                           T0 = ELECTRON_FLUIDS(IFLUID)%T0
-                           PHI0 = ELECTRON_FLUIDS(IFLUID)%PHI0
-                           KQ = QE*QE*N0/(EPS0*EPS_SCALING**2*KB*T0)*AREA
-                           
-                           IF (INT(ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX) /= 0) THEN
-                              KAPPA = ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX
-
-                              VALUETOADD = VALUETOADD + &
-                              KQ * (2.*KAPPA-1.)/(2.*KAPPA-3.) &
-                              *(1-QE*(PHI_FIELD_NEW(VQ+1)-PHI0)/(KB*T0*(KAPPA-3./2.)))**(-KAPPA-1./2.)
-
-                           ELSE
-                              VALUETOADD = VALUETOADD + &
-                              KQ * EXP(QE*(PHI_FIELD_NEW(VQ+1)-PHI0)/(KB*T0))
-                           END IF
-                        END DO
-
-                        IF (P == Q) THEN
-                           VALUETOADD = VALUETOADD/6.
-                           IF (AXI) THEN
-                              ! We do cyclic permutation using MOD 
-                              V1 = U2D_GRID%CELL_NODES(1 + MOD(P-1,3),IC) ! Start from P node in cell I
-                              V2 = U2D_GRID%CELL_NODES(1 + MOD(P,3),IC)
-                              V3 = U2D_GRID%CELL_NODES(1 + MOD(P+1,3),IC)
-
-                              Y1 = U2D_GRID%NODE_COORDS(2, V1)
-                              Y2 = U2D_GRID%NODE_COORDS(2, V2)
-                              Y3 = U2D_GRID%NODE_COORDS(2, V3)
-
-                              VALUETOADD = VALUETOADD*(3*Y1+Y2+Y3)/5.
-                           END IF
-                        ELSE
-                           VALUETOADD = VALUETOADD/12.
-                           IF (AXI) THEN
-                              ! We have to choose first P and Q node, then choose the last one using MOD
-                              V1 = VP + 1
-                              V2 = VQ + 1
-                              V3 = U2D_GRID%CELL_NODES(1 + MOD(Q,3),IC)
-                              IF (V3 == V1 .OR. V3 == V2) V3 = U2D_GRID%CELL_NODES(1 + MOD(Q+1,3),IC)
-                              Y1 = U2D_GRID%NODE_COORDS(2, V1)
-                              Y2 = U2D_GRID%NODE_COORDS(2, V2)
-                              Y3 = U2D_GRID%NODE_COORDS(2, V3)
-
-                              VALUETOADD = VALUETOADD*(2*Y1+2*Y2+Y3)/5.
-                           END IF
-                        END IF
                         IF (GRID_BC(U2D_GRID%CELL_PG(IC))%VOLUME_BC .NE. SOLID) THEN
+
+                           VALUETOADD = 0
+                           DO IFLUID = 1, N_ELECTRON_FLUIDS
+                              
+                              N0 = ELECTRON_FLUIDS(IFLUID)%N0
+                              T0 = ELECTRON_FLUIDS(IFLUID)%T0
+                              PHI0 = ELECTRON_FLUIDS(IFLUID)%PHI0
+                              KQ = QE*QE*N0/(EPS0*EPS_SCALING**2*KB*T0)*AREA
+                              
+                              IF (INT(ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX) /= 0) THEN
+                                 KAPPA = ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX
+
+                                 VALUETOADD = VALUETOADD + &
+                                 KQ * (2.*KAPPA-1.)/(2.*KAPPA-3.) &
+                                 *(1-QE*(PHI_Q-PHI0)/(KB*T0*(KAPPA-3./2.)))**(-KAPPA-1./2.)
+
+                              ELSE
+                                 VALUETOADD = VALUETOADD + &
+                                 KQ * EXP(QE*(PHI_Q-PHI0)/(KB*T0))
+                              END IF
+                           END DO
+
+                           IF (P == Q) THEN
+                              VALUETOADD = VALUETOADD/6.
+                              IF (AXI) THEN
+                                 ! We do cyclic permutation using MOD 
+                                 V1 = U2D_GRID%CELL_NODES(1 + MOD(P-1,3),IC) ! Start from P node in cell I
+                                 V2 = U2D_GRID%CELL_NODES(1 + MOD(P,3),IC)
+                                 V3 = U2D_GRID%CELL_NODES(1 + MOD(P+1,3),IC)
+
+                                 Y1 = U2D_GRID%NODE_COORDS(2, V1)
+                                 Y2 = U2D_GRID%NODE_COORDS(2, V2)
+                                 Y3 = U2D_GRID%NODE_COORDS(2, V3)
+
+                                 VALUETOADD = VALUETOADD*(3*Y1+Y2+Y3)/5.
+                              END IF
+                           ELSE
+                              VALUETOADD = VALUETOADD/12.
+                              IF (AXI) THEN
+                                 V1 = U2D_GRID%CELL_NODES(P,IC)
+                                 V2 = U2D_GRID%CELL_NODES(Q,IC)
+                                 V3 = U2D_GRID%CELL_NODES(6 - P - Q,IC)
+                                 Y1 = U2D_GRID%NODE_COORDS(2, V1)
+                                 Y2 = U2D_GRID%NODE_COORDS(2, V2)
+                                 Y3 = U2D_GRID%NODE_COORDS(2, V3)
+
+                                 VALUETOADD = VALUETOADD*(2*Y1+2*Y2+Y3)/5.
+                              END IF
+                           END IF
+                        
                            CALL MatSetValue(jac,VP,VQ,VALUETOADD,ADD_VALUES,ierr)
                         END IF
                      END DO
@@ -5009,8 +5076,14 @@ MODULE fields
                IF (VP >= Istart .AND. VP < Iend) THEN
                   IF (.NOT. IS_DIRICHLET(VP)) THEN
                      DO Q = 1, 4
-                        VQ = U3D_GRID%CELL_NODES(Q,IC) - 1
-                        IF (IS_CONDUCTIVE(VQ)) VQ = CONDUCTOR_NODEMAP(VQ)
+                        VQ_ORIG = U3D_GRID%CELL_NODES(Q,IC) - 1
+                        IF (IS_CONDUCTIVE(VQ_ORIG)) THEN
+                           VQ = CONDUCTOR_NODEMAP(VQ_ORIG)
+                           PHI_Q = PHI_FIELD_NEW(VQ+1) + CONDUCTOR_BIASMAP(VQ_ORIG)
+                        ELSE
+                           VQ = VQ_ORIG
+                           PHI_Q = PHI_FIELD_NEW(VQ+1)
+                        END IF
                         KPQ = VOLUME*(U3D_GRID%BASIS_COEFFS(1,P,IC)*U3D_GRID%BASIS_COEFFS(1,Q,IC) &
                                     + U3D_GRID%BASIS_COEFFS(2,P,IC)*U3D_GRID%BASIS_COEFFS(2,Q,IC) &
                                     + U3D_GRID%BASIS_COEFFS(3,P,IC)*U3D_GRID%BASIS_COEFFS(3,Q,IC))*EPS_REL
@@ -5018,36 +5091,35 @@ MODULE fields
                         
                         
                         !!! FLUID ELECTRONS !!!
-
-                        IF (IS_CONDUCTIVE(VQ)) PHI_FIELD_NEW(VQ+1) = PHI_FIELD_NEW(VQ+1) + CONDUCTOR_BIASMAP(VQ)
-
-                        VALUETOADD = 0
-                        DO IFLUID = 1, N_ELECTRON_FLUIDS
-
-                           N0 = ELECTRON_FLUIDS(IFLUID)%N0
-                           T0 = ELECTRON_FLUIDS(IFLUID)%T0
-                           PHI0 = ELECTRON_FLUIDS(IFLUID)%PHI0
-                           KQ = QE*QE*N0/(EPS0*EPS_SCALING**2*KB*T0)*VOLUME
-                           
-                           IF (INT(ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX) /= 0) THEN
-                              KAPPA = ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX
-
-                              VALUETOADD = VALUETOADD + &
-                              KQ * (2.*KAPPA-1.)/(2.*KAPPA-3.) &
-                              *(1-QE*(PHI_FIELD_NEW(VQ+1)-PHI0)/(KB*T0*(KAPPA-3./2.)))**(-KAPPA-1./2.)
-
-                           ELSE
-                              VALUETOADD = VALUETOADD + &
-                              KQ * EXP(QE*(PHI_FIELD_NEW(VQ+1)-PHI0)/(KB*T0))
-                           END IF
-                        END DO
-
-                        IF (P == Q) THEN
-                           VALUETOADD = VALUETOADD/10.
-                        ELSE
-                           VALUETOADD = VALUETOADD/20.
-                        END IF
                         IF (GRID_BC(U3D_GRID%CELL_PG(IC))%VOLUME_BC .NE. SOLID) THEN
+
+                           VALUETOADD = 0
+                           DO IFLUID = 1, N_ELECTRON_FLUIDS
+
+                              N0 = ELECTRON_FLUIDS(IFLUID)%N0
+                              T0 = ELECTRON_FLUIDS(IFLUID)%T0
+                              PHI0 = ELECTRON_FLUIDS(IFLUID)%PHI0
+                              KQ = QE*QE*N0/(EPS0*EPS_SCALING**2*KB*T0)*VOLUME
+                              
+                              IF (INT(ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX) /= 0) THEN
+                                 KAPPA = ELECTRON_FLUIDS(IFLUID)%KAPPA_INDEX
+
+                                 VALUETOADD = VALUETOADD + &
+                                 KQ * (2.*KAPPA-1.)/(2.*KAPPA-3.) &
+                                 *(1-QE*(PHI_Q-PHI0)/(KB*T0*(KAPPA-3./2.)))**(-KAPPA-1./2.)
+
+                              ELSE
+                                 VALUETOADD = VALUETOADD + &
+                                 KQ * EXP(QE*(PHI_Q-PHI0)/(KB*T0))
+                              END IF
+                           END DO
+
+                           IF (P == Q) THEN
+                              VALUETOADD = VALUETOADD/10.
+                           ELSE
+                              VALUETOADD = VALUETOADD/20.
+                           END IF
+                        
                            CALL MatSetValue(jac,VP,VQ,VALUETOADD,ADD_VALUES,ierr)
                         END IF
                      END DO
@@ -5463,11 +5535,6 @@ MODULE fields
 
       IF (BOOL_CONDUCTIVE_BC) CALL ASSIGN_CONDUCTIVE_PHI
 
-      !!CALL KSPDestroy(ksp,ierr)
-
-      !CALL VecRestoreArrayRead(X_SEQ,PHI_FIELD,ierr)
-
-      !IF (PROC_ID == 0) WRITE(*,*) 'Max PHI_FIELD= ', MAXVAL(PHI_FIELD), 'Min PHI_FIELD= ', MINVAL(PHI_FIELD)
 
    END SUBROUTINE SOLVE_POISSON
 
@@ -5783,22 +5850,17 @@ MODULE fields
 
       CALL MPI_ALLREDUCE(MPI_IN_PLACE, RHS, SIZE, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
 
-
-      IF (BOOL_CONDUCTIVE_BC) THEN
-         DO IG=1, N_CONNECTED_COND_SURFACES
-            VMN = CONNECTED_COND_SURFACES(IG)%MASTER_NODE - 1
-            ! RHS(VMN) = RHS(VMN) + CONNECTED_COND_SURFACES(IG)%SUM_METAL_CHARGE
-            RHS(VMN) = RHS(VMN) + CONNECTED_COND_SURFACES(IG)%BIAS_RHS
-         END DO
-      END IF
+      CALL VecGetOwnershipRange(bvec, Istart, Iend, ierr)
 
       DO I = Istart, Iend-1
          IF (IS_DIRICHLET(I)) THEN
             val = DIRICHLET(I)
-         ELSE IF (IS_NEUMANN(I)) THEN
-            val = RHS(I) + NEUMANN(I)
+         ELSE IF (IS_CONDUCTIVE(I) .AND. CONDUCTOR_NODEMAP(I) /= I) THEN
+            val = 0.d0
          ELSE
             val = RHS(I)
+            IF (IS_NEUMANN(I)) val = val + NEUMANN(I)
+            IF (BOOL_BIASED_BC) val = val + BIAS_RHS(I)
          END IF
 
          CALL VecSetValue(bvec,I,val,INSERT_VALUES,ierr)
@@ -5812,6 +5874,8 @@ MODULE fields
       DO I = 0, NNODES-1
          IF (IS_DIRICHLET(I)) THEN
             RHS(I) = DIRICHLET(I)
+         ELSE IF (IS_CONDUCTIVE(I) .AND. CONDUCTOR_NODEMAP(I) /= I) THEN
+            RHS(I) = 0.d0
          ELSE IF (IS_NEUMANN(I)) THEN
             RHS(I) = RHS(I) + NEUMANN(I)
          END IF
@@ -6951,6 +7015,27 @@ MODULE fields
       part_adv(IP)%VZ = VNEW(3)
 
    END SUBROUTINE MOVE_PARTICLE_CN_B
+
+   SUBROUTINE RESOLVE_BIASED_CONDUCTORS
+
+      IMPLICIT NONE
+
+      INTEGER :: I, IG, REF
+
+      DO IG = 1, N_CONNECTED_COND_SURFACES
+         REF = CONNECTED_COND_SURFACES(IG)%BIAS_CONDUCTOR_PART_ID
+         IF (REF /= -1) THEN
+            CONNECTED_COND_SURFACES(IG)%MASTER_NODE = CONNECTED_COND_SURFACES(REF)%MASTER_NODE
+         END IF
+      END DO
+
+      DO I = 0, NNODES - 1
+         IF (CONDUCTOR_PGMAP(I) /= -1) THEN
+            CONDUCTOR_NODEMAP(I) = CONNECTED_COND_SURFACES(CONDUCTOR_PGMAP(I))%MASTER_NODE - 1
+         END IF
+      END DO
+
+   END SUBROUTINE RESOLVE_BIASED_CONDUCTORS
 
    SUBROUTINE ASSIGN_CONDUCTIVE_PHI
 

@@ -79,7 +79,7 @@ $(BUILDDIR)screen.o: $(SRCDIR)screen.f90  createbuilddir
 $(BUILDDIR)mpi_common.o: $(SRCDIR)mpi_common.f90  createbuilddir
 	$(CMP) $(OPTF) -o $@ -J$(BUILDDIR) $(SRCDIR)mpi_common.f90
 
-$(BUILDDIR)particle.o: $(SRCDIR)particle.f90  createbuilddir
+$(BUILDDIR)particle.o: $(SRCDIR)particle.f90  $(BUILDDIR)mpi_common.o  createbuilddir
 	$(CMP) $(OPTF) -o $@ -J$(BUILDDIR) $(SRCDIR)particle.f90
 
 $(BUILDDIR)velocity_distribution.o: $(SRCDIR)velocity_distribution.f90  $(BUILDDIR)tools.o  $(BUILDDIR)global.o  createbuilddir
@@ -91,7 +91,7 @@ $(BUILDDIR)collisions.o: $(SRCDIR)collisions.f90  createbuilddir
 $(BUILDDIR)postprocess.o: $(SRCDIR)postprocess.f90  $(BUILDDIR)fields.o  createbuilddir
 	$(CMP) $(OPTF) -o $@ -J$(BUILDDIR) $(SRCDIR)postprocess.f90
 
-$(BUILDDIR)fields.o: $(SRCDIR)fields.f90  $(BUILDDIR)global.o  $(BUILDDIR)screen.o  $(BUILDDIR)tools.o  $(BUILDDIR)grid_and_partition.o  createbuilddir
+$(BUILDDIR)fields.o: $(SRCDIR)fields.f90  $(BUILDDIR)global.o  $(BUILDDIR)screen.o  $(BUILDDIR)tools.o  $(BUILDDIR)grid_and_partition.o  $(BUILDDIR)collisions.o  createbuilddir
 	$(CMP) $(OPTF) -o $@ -J$(BUILDDIR) $(SRCDIR)fields.f90
 	
 $(BUILDDIR)washboard.o: $(SRCDIR)washboard.f90  $(BUILDDIR)tools.o  $(BUILDDIR)global.o  createbuilddir

@@ -1962,4 +1962,51 @@ MODULE collisions
    END SUBROUTINE MCC_COLLISIONS_VAHEDI
 
 
+   SUBROUTINE WALL_REACT(part_adv, IP, REMOVE)
+      
+      IMPLICIT NONE
+
+      TYPE(PARTICLE_DATA_STRUCTURE), DIMENSION(:), ALLOCATABLE, INTENT(INOUT) :: part_adv
+      INTEGER, INTENT(IN) :: IP
+      LOGICAL, INTENT(OUT) :: REMOVE
+      INTEGER :: JS, JR, JP
+      REAL(KIND=8) :: PROB_SCALE, VEL_SCALE
+
+      JS = part_adv(IP)%S_ID
+      PROB_SCALE = 1.
+      REMOVE = .FALSE.
+      DO JR = 1, N_WALL_REACTIONS
+         IF (WALL_REACTIONS(JR)%R_SP_ID == JS) THEN
+            IF ( rf() .LE. WALL_REACTIONS(JR)%PROB/PROB_SCALE ) THEN
+               
+               IF (WALL_REACTIONS(JR)%N_PROD == 0) THEN
+                  REMOVE = .TRUE.
+                  part_adv(IP)%DTRIM = 0.
+               ELSE IF (WALL_REACTIONS(JR)%N_PROD == 1) THEN
+                  JP = WALL_REACTIONS(JR)%P1_SP_ID
+                  part_adv(IP)%S_ID = JP
+                  VEL_SCALE = SQRT(SPECIES(JS)%MOLECULAR_MASS/SPECIES(JP)%MOLECULAR_MASS)
+                  part_adv(IP)%VX = part_adv(IP)%VX*VEL_SCALE
+                  part_adv(IP)%VY = part_adv(IP)%VY*VEL_SCALE
+                  part_adv(IP)%VZ = part_adv(IP)%VZ*VEL_SCALE
+
+                  IF (rf() > SPECIES(JS)%SPWT/SPECIES(JP)%SPWT) THEN
+                     REMOVE = .TRUE.
+                     part_adv(IP)%DTRIM = 0.
+                  END IF
+               ELSE
+                  CALL ERROR_ABORT('Number of products in wall reaction not supported.')
+               END IF
+               RETURN
+            ELSE
+               PROB_SCALE = PROB_SCALE - WALL_REACTIONS(JR)%PROB
+            END IF
+
+         END IF
+      END DO
+
+
+   END SUBROUTINE WALL_REACT
+
+
 END MODULE collisions

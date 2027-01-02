@@ -1191,7 +1191,6 @@ MODULE timecycle
 
       FIELD_POWER = 0
 
-      ! OPEN(66341, FILE='washboarddump', POSITION='append', STATUS='unknown', ACTION='write')
 
 
       DO IP = 1, NP_PROC
@@ -1236,32 +1235,6 @@ MODULE timecycle
          END IF
 
 
-
-         ! ! Forced electric field
-         ! E = [3000.d0, 0.d0, 0.d0]
-            
-
-
-         ! V_OLD(1) = particles(IP)%VX
-         ! V_OLD(2) = particles(IP)%VY
-         ! V_OLD(3) = particles(IP)%VZ
-
-         ! CALL UPDATE_VELOCITY_BORIS(DT, V_OLD, V_NEW, &
-         ! SPECIES(particles(IP)%S_ID)%CHARGE, SPECIES(particles(IP)%S_ID)%MOLECULAR_MASS, &
-         ! E, B)
-
-         ! ! Assign v^n to the particle, for simplicity
-         ! !particles(IP)%VX = 0.5*(V_OLD(1) + V_NEW(1))
-         ! !particles(IP)%VY = 0.5*(V_OLD(2) + V_NEW(2))
-         ! !particles(IP)%VZ = 0.5*(V_OLD(3) + V_NEW(3))
-         ! particles(IP)%VX = V_NEW(1)
-         ! particles(IP)%VY = V_NEW(2)
-         ! particles(IP)%VZ = V_NEW(3)
-
-         ! ! End forced electric field.
-
-
-
          HASCOLLIDED = .FALSE.
          TOTDTCOLL = 0.
          DO WHILE (particles(IP)%DTRIM .GT. 0.) ! Repeat the procedure until step is done
@@ -1269,12 +1242,10 @@ MODULE timecycle
             DTCOLL = particles(IP)%DTRIM ! Looking for collisions within the remaining time
             ! ______ ADVECTION ______
             IF (GRID_TYPE == UNSTRUCTURED) THEN
-               !WRITE(*,*) 'Moving particle ', IP, ' for ', DTCOLL, ' s. Position: ', particles(IP)%X, particles(IP)%Y,&
-               !' velocity: ', particles(IP)%VX, particles(IP)%VY
+
                ! For unstructured, we only need to check the boundaries of the cell.
                BOUNDCOLL = -1
                
-                  
                IF (AXI) THEN
                   DO I = 1, 3
                      ! We are axisymmetric
@@ -1412,7 +1383,7 @@ MODULE timecycle
                END IF
 
                IF (BOUNDCOLL .NE. -1) THEN
-                  IF (particles(IP)%Y == 0.d0 .AND. DTCOLL == 0.d0) WRITE(*,*) 'Here 1.'
+                  IF (particles(IP)%Y == 0.d0 .AND. DTCOLL == 0.d0) WRITE(*,*) 'Stuck particle at boundary y=0'
                   CALL MOVE_PARTICLE(IP, DTCOLL)
                   particles(IP)%DTRIM = particles(IP)%DTRIM - DTCOLL
 
